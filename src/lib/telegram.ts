@@ -309,7 +309,7 @@ interface JournalSession {
   entry?: number;
   sl?: number;
   tp?: number;
-  result?: 'WIN' | 'LOSS' | 'BE' | 'Pending';
+  result?: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | 'Pending' | string;
   pnl?: number;
   setup: string;
   trade_time?: string;  // Jam Buka (Open Time)
@@ -334,7 +334,7 @@ interface CloseSession {
   entry: number;
   sl: number;
   tp: number;
-  result?: 'WIN' | 'LOSS' | 'BE';
+  result?: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | string;
   pnl?: number;
   open_time?: string;
   close_time?: string;  // Jam Tutup
@@ -417,9 +417,18 @@ export function parseBulkTradeLine(line: string): ParsedTradeLine | null {
       explicitResult = true;
       continue;
     }
-    if (upper === 'BE' || upper === 'BREAKEVEN') {
+    if (upper === 'BE+' || upper === 'BEPLUS' || upper === 'BE_PLUS' || upper === '+BE') {
+      result = 'BE+';
+      explicitResult = true;
+      continue;
+    }
+    if (upper === 'BE-' || upper === 'BEMINUS' || upper === 'BE_MINUS' || upper === '-BE') {
+      result = 'BE-';
+      explicitResult = true;
+      continue;
+    }
+    if (upper === 'BE' || upper === 'BREAKEVEN' || upper === 'EVEN' || upper === 'IMPAS') {
       result = 'BE';
-      pnl = 0;
       explicitResult = true;
       continue;
     }
@@ -487,9 +496,11 @@ export function parseBulkTradeLine(line: string): ParsedTradeLine | null {
     notesArr.push(raw);
   }
 
-  // Ensure PNL sign aligns with LOSS/WIN
+  // Ensure PNL sign aligns with LOSS/WIN/BE
   if (result === 'LOSS' && pnl > 0) pnl = -pnl;
   if (result === 'WIN' && pnl < 0) pnl = Math.abs(pnl);
+  if (result === 'BE+' && pnl < 0) pnl = Math.abs(pnl);
+  if (result === 'BE-' && pnl > 0) pnl = -pnl;
 
   const notes = notesArr.length > 0 ? notesArr.join(' ') : 'Bulk Quick Trade';
 
@@ -587,29 +598,25 @@ export function initTelegramBot(db: any) {
     // Register clean, organized command list to Telegram's built-in command menu
     bot.telegram.setMyCommands([
       { command: 'menu', description: '📱 Buka Control Panel navigasi interaktif' },
-      { command: 'web', description: '🌐 Link akses Web Dashboard JURNALKU' },
+      { command: 'rekap', description: '📊 Ringkasan harian Smart BE (WIN, BE+, BE, BE-, LOSS)' },
+      { command: 'gold', description: '🥇 Market emas XAUUSD, sesi pasar WIB & berita' },
       { command: 'today', description: '📊 Rekap performa & progres target hari ini' },
-      { command: 'quick', description: '⚡ Catat 1 trade cepat: /quick [pair] [buy/sell] [lot] [pnl]' },
-      { command: 'bulk', description: '🚀 Catat banyak trade sekaligus dalam 1 pesan' },
-      { command: 'buy', description: '🟢 Shortcut catat posisi BUY instan: /buy [pair] [lot] [pnl]' },
-      { command: 'sell', description: '🔴 Shortcut catat posisi SELL instan: /sell [pair] [lot] [pnl]' },
+      { command: 'quick', description: '⚡ Catat 1 trade cepat: /quick [pair] [lot] [pnl]' },
+      { command: 'buy', description: '🟢 Catat posisi BUY: /buy XAUUSD 0.83 +60' },
+      { command: 'sell', description: '🔴 Catat posisi SELL: /sell XAUUSD 0.83 +5 BE+' },
+      { command: 'be', description: '⚖️ Catat trade Break Even: /be XAUUSD 0.83' },
+      { command: 'closed', description: '⚡ Wizard interaktif tutup trade running (1 per 1)' },
+      { command: 'running', description: '⏳ Daftar trade terbuka / pending order' },
       { command: 'jurnal', description: '📝 Wizard catat trade langkah demi langkah' },
+      { command: 'bulk', description: '🚀 Catat banyak trade sekaligus dalam 1 pesan' },
       { command: 'saldo', description: '💰 Cek saldo modal, equity & status drawdown' },
-      { command: 'setgoal', description: '🎯 Atur target profit / equity akun: /setgoal [jumlah]' },
-      { command: 'weekly', description: '📈 Rekap evaluasi performa 7 hari terakhir' },
       { command: 'lot', description: '🧮 Hitung lot otomatis sesuai toleransi risiko' },
       { command: 'setrisk', description: '🛡️ Atur toleransi risiko per trade: /setrisk [%]' },
-      { command: 'running', description: '⏳ Daftar trade terbuka / pending order' },
-      { command: 'close', description: '✅ Tutup trade running: /close [id] [win/loss] [pnl]' },
-      { command: 'undo', description: '↩️ Batalkan/hapus trade terakhir' },
-      { command: 'setmodal', description: '💵 Setel modal awal akun: /setmodal [jumlah]' },
-      { command: 'deposit', description: '📥 Catat deposit saldo: /deposit [jumlah]' },
-      { command: 'wd', description: '📤 Catat penarikan profit: /wd [jumlah]' },
+      { command: 'setgoal', description: '🎯 Atur target profit / equity akun: /setgoal [jumlah]' },
       { command: 'news', description: '📰 Kalender ekonomi Forex & rilis berita' },
-      { command: 'setaccount', description: '🏷️ Pilih tipe akun: Standard ($), Cent (¢), atau Nano (¢)' },
-      { command: 'accounts', description: '👥 Kelola akun multi-user & ganti akun' },
-      { command: 'reset', description: '⚠️ Reset total data akun (trade log & saldo)' },
-      { command: 'help', description: '💡 Panduan lengkap & daftar semua perintah' }
+      { command: 'undo', description: '↩️ Batalkan/hapus trade terakhir' },
+      { command: 'web', description: '🌐 Link akses Web Dashboard JURNALKU' },
+      { command: 'help', description: '💡 Panduan lengkap & format perintah' }
     ]).catch((cmdErr: any) => {
       console.warn('⚠️ Could not set Telegram commands:', cmdErr?.message || cmdErr);
     });
@@ -1333,7 +1340,11 @@ export function initTelegramBot(db: any) {
 
     const resKeyboard = [
       [Markup.button.callback('🏆 WIN (Profit)', 'jr_WIN'), Markup.button.callback('❌ LOSS (Rugi)', 'jr_LOSS')],
-      [Markup.button.callback('⚖️ BE (Break Even)', 'jr_BE')],
+      [
+        Markup.button.callback('⚖️ BE+ (+Small Profit)', 'jr_BE_PLUS'),
+        Markup.button.callback('⚖️ BE (Impas 0)', 'jr_BE'),
+        Markup.button.callback('⚖️ BE- (-Small Loss)', 'jr_BE_MINUS')
+      ],
       [Markup.button.callback('❌ Batalkan', 'cmd_cancel_journal')]
     ];
 
@@ -1341,29 +1352,39 @@ export function initTelegramBot(db: any) {
   });
 
   // Wizard Action: Result status chosen (for closed trade)
-  bot.action(/jr_(WIN|LOSS|BE)/, async (ctx) => {
+  bot.action(/jr_(WIN|LOSS|BE|BE_PLUS|BE_MINUS)/, async (ctx) => {
     if (ctx.callbackQuery) ctx.answerCbQuery().catch(() => {});
-    const res = ctx.match[1];
+    const rawRes = ctx.match[1];
     const telegramId = ctx.from?.id?.toString();
     const session = journalSessions.get(telegramId);
     if (!session) return ctx.reply('Sesi jurnal telah berakhir. Ketik /jurnal.');
 
-    session.result = res as any;
+    let mappedRes = 'WIN';
+    if (rawRes === 'BE_PLUS') mappedRes = 'BE+';
+    else if (rawRes === 'BE_MINUS') mappedRes = 'BE-';
+    else if (rawRes === 'BE') mappedRes = 'BE';
+    else if (rawRes === 'LOSS') mappedRes = 'LOSS';
+
+    session.result = mappedRes as any;
     session.timestamp = Date.now();
 
-    if (res === 'BE') {
+    if (mappedRes === 'BE') {
       session.pnl = 0;
       return promptCloseTimeStep(ctx, session);
     }
 
     session.step = 'pnl';
-    const isWin = res === 'WIN';
+    let statusLabel = '🏆 <b>WIN (Profit)</b>';
+    if (mappedRes === 'BE+') statusLabel = '⚖️ <b>BE+ (Profit Tipis Sesuai Batas BE)</b>';
+    else if (mappedRes === 'BE-') statusLabel = '⚖️ <b>BE- (Loss Tipis Sesuai Batas BE)</b>';
+    else if (mappedRes === 'LOSS') statusLabel = '❌ <b>LOSS (Rugi)</b>';
+
     const msg = `💵 <b>JURNAL TRADE XAUUSD (Realized P/L)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-                `Status: ${isWin ? '🏆 <b>WIN (Profit)</b>' : '❌ <b>LOSS (Rugi)</b>'}\n\n` +
+                `Status: ${statusLabel}\n\n` +
                 `Ketik nominal Realized P/L dalam USD / USC di chat:\n` +
-                `• Contoh jika untung: <code>+125.50</code> atau <code>61.31</code>\n` +
-                `• Contoh jika rugi: <code>-45.00</code> atau <code>45</code>`;
+                `• Contoh jika untung: <code>+125.50</code> atau <code>+5.00</code>\n` +
+                `• Contoh jika rugi: <code>-45.00</code> atau <code>-5.00</code>`;
 
     await ctx.editMessageText(msg, { parse_mode: 'HTML' }).catch(() => ctx.reply(msg, { parse_mode: 'HTML' }));
   });
@@ -1733,76 +1754,92 @@ export function initTelegramBot(db: any) {
       let pair = 'XAUUSD';
       let direction: 'BUY' | 'SELL' = forcedDirection || 'BUY';
       let lot = 0.01;
+      let explicitLot = false;
       let entry = 0;
       let sl = 0;
       let tp = 0;
       let pnl = 0;
+      let explicitPnl = false;
       let result = 'WIN';
+      let explicitResult = false;
       let parsedImage: string | null = null;
       const notesArr: string[] = [];
 
       for (let i = 0; i < tokens.length; i++) {
-        const t = tokens[i].toUpperCase();
+        const rawToken = tokens[i];
+        const t = rawToken.toUpperCase();
         
         // Image URL or TradingView link
-        if (tokens[i].startsWith('http://') || tokens[i].startsWith('https://')) {
-          parsedImage = tokens[i];
+        if (rawToken.startsWith('http://') || rawToken.startsWith('https://')) {
+          parsedImage = rawToken;
           continue;
         }
-        if (tokens[i].toLowerCase().startsWith('img=') || tokens[i].toLowerCase().startsWith('image=')) {
-          parsedImage = tokens[i].split('=')[1];
+        if (rawToken.toLowerCase().startsWith('img=') || rawToken.toLowerCase().startsWith('image=')) {
+          parsedImage = rawToken.split('=')[1];
           continue;
         }
 
         // Direction
-        if (t === 'BUY' || t === 'LONG') {
+        if (t === 'BUY' || t === 'LONG' || t === 'B') {
           direction = 'BUY';
           continue;
         }
-        if (t === 'SELL' || t === 'SHORT') {
+        if (t === 'SELL' || t === 'SHORT' || t === 'S') {
           direction = 'SELL';
           continue;
         }
 
-        // Result status
-        if (t === 'WIN' || t === 'PROFIT') {
+        // Result status (Explicit Outcome Tags)
+        if (t === 'WIN' || t === 'PROFIT' || t === 'W') {
           result = 'WIN';
+          explicitResult = true;
           continue;
         }
-        if (t === 'LOSS' || t === 'RUGI' || t === 'MC') {
+        if (t === 'LOSS' || t === 'LOSE' || t === 'RUGI' || t === 'MC' || t === 'L') {
           result = 'LOSS';
+          explicitResult = true;
           continue;
         }
-        if (t === 'BE' || t === 'BREAKEVEN') {
+        if (t === 'BE+' || t === 'BEPLUS' || t === 'BE_PLUS' || t === '+BE') {
+          result = 'BE+';
+          explicitResult = true;
+          continue;
+        }
+        if (t === 'BE-' || t === 'BEMINUS' || t === 'BE_MINUS' || t === '-BE') {
+          result = 'BE-';
+          explicitResult = true;
+          continue;
+        }
+        if (t === 'BE' || t === 'BREAKEVEN' || t === 'EVEN' || t === 'IMPAS') {
           result = 'BE';
-          pnl = 0;
+          explicitResult = true;
           continue;
         }
         if (t === 'RUNNING' || t === 'OPEN' || t === 'PENDING') {
           result = 'Pending';
           pnl = 0;
+          explicitResult = true;
           continue;
         }
 
         // SL & TP keywords: sl=2640 tp=2670
-        if (tokens[i].toLowerCase().startsWith('sl=')) {
-          sl = parseFloat(tokens[i].slice(3)) || 0;
+        if (rawToken.toLowerCase().startsWith('sl=')) {
+          sl = parseFloat(rawToken.slice(3)) || 0;
           continue;
         }
-        if (tokens[i].toLowerCase().startsWith('tp=')) {
-          tp = parseFloat(tokens[i].slice(3)) || 0;
+        if (rawToken.toLowerCase().startsWith('tp=')) {
+          tp = parseFloat(rawToken.slice(3)) || 0;
           continue;
         }
-        if (tokens[i].toLowerCase().startsWith('entry=')) {
-          entry = parseFloat(tokens[i].slice(6)) || 0;
+        if (rawToken.toLowerCase().startsWith('entry=')) {
+          entry = parseFloat(rawToken.slice(6)) || 0;
           continue;
         }
 
-        // PNL with sign (+150 or -50)
-        if (/^[+-]\d+(\.\d+)?$/.test(tokens[i])) {
-          pnl = parseFloat(tokens[i]);
-          if (pnl < 0) result = 'LOSS';
-          else if (pnl > 0 && result !== 'Pending') result = 'WIN';
+        // PNL with sign (+60, -30, +5, -5, +0, -0)
+        if (/^[+-]\d+(\.\d+)?$/.test(rawToken)) {
+          pnl = parseFloat(rawToken);
+          explicitPnl = true;
           continue;
         }
 
@@ -1812,36 +1849,66 @@ export function initTelegramBot(db: any) {
           continue;
         }
 
-        // Check if decimal lot size (e.g. 0.01, 0.10, 0.5, 1.0)
-        const num = parseFloat(tokens[i]);
+        // Numbers detection (Lot, Gold price, or unsigned PnL)
+        const cleanNum = rawToken.replace('$', '').replace('¢', '');
+        const num = parseFloat(cleanNum);
         if (!isNaN(num)) {
-          if (num > 0 && num <= 100 && tokens[i].includes('.') && lot === 0.01) {
+          if (!explicitLot && num > 0 && num <= 100 && (rawToken.includes('.') || num <= 1)) {
             lot = num;
+            explicitLot = true;
             continue;
           }
           if (entry === 0 && num > 100) {
             entry = num;
             continue;
           }
-          if (pnl === 0) {
+          if (!explicitPnl) {
             pnl = num;
-            if (pnl < 0) result = 'LOSS';
+            explicitPnl = true;
             continue;
           }
         }
 
-        // Rest are notes
-        notesArr.push(tokens[i]);
+        // Any other non-numerical token is part of notes
+        notesArr.push(rawToken);
       }
 
-      // Auto detect result if pnl is positive or negative
-      if (pnl > 0 && result !== 'Pending') result = 'WIN';
-      if (pnl < 0) result = 'LOSS';
+      // Determine outcome: Respect explicit result, otherwise classify by PnL vs tolerance
+      const tolerance = Number(user.be_tolerance) || 1.0;
+
+      if (!explicitResult) {
+        if (result !== 'Pending') {
+          if (pnl >= tolerance) {
+            result = 'WIN';
+          } else if (pnl > 0.0001 && pnl < tolerance) {
+            result = 'BE+';
+          } else if (Math.abs(pnl) <= 0.0001) {
+            result = 'BE';
+          } else if (pnl < -0.0001 && pnl >= -tolerance) {
+            result = 'BE-';
+          } else {
+            result = 'LOSS';
+          }
+        }
+      } else {
+        // Explicit outcome provided by user: Align PnL sign
+        if (result === 'WIN' && pnl < 0) pnl = Math.abs(pnl);
+        if (result === 'LOSS' && pnl > 0) pnl = -pnl;
+        if (result === 'BE+' && pnl < 0) pnl = Math.abs(pnl);
+        if (result === 'BE-' && pnl > 0) pnl = -pnl;
+        if (result === 'BE' && !explicitPnl) pnl = 0;
+      }
 
       const setupName = notesArr.length > 0 ? notesArr.join(' ') : 'Quick Telegram Trade';
       const mode = user.current_mode || 'backtest';
-      const isWin = result === 'WIN';
-      const pips = calculatePips(pair, entry, tp, pnl, lot, isWin, user?.currency === 'NANO');
+      const isWinOrBePlus = result === 'WIN' || result === 'BE+';
+      const isNano = user?.currency === 'NANO';
+      const isCent = user?.currency === 'USC' || isNano;
+      const sym = isCent ? '¢' : (user?.currency === 'IDR' ? 'Rp ' : '$');
+
+      const pips = (result === 'BE' && pnl === 0)
+        ? 0
+        : calculatePips(pair, entry, tp, pnl, lot, isWinOrBePlus, isNano);
 
       const sess = getWibTimeAndSession();
 
@@ -1866,25 +1933,34 @@ export function initTelegramBot(db: any) {
       const signPL = pnl >= 0 ? '+' : '';
       const signPips = pips >= 0 ? '+' : '';
 
+      let resultBadge = '🏆 <b>WIN (Profit)</b>';
+      if (result === 'BE+') resultBadge = '⚖️ <b>BE+ (Profit Tipis)</b>';
+      else if (result === 'BE') resultBadge = '⚖️ <b>BE (Break Even Impas)</b>';
+      else if (result === 'BE-') resultBadge = '⚖️ <b>BE- (Loss Tipis)</b>';
+      else if (result === 'LOSS') resultBadge = '❌ <b>LOSS (Rugi)</b>';
+      else if (result === 'Pending') resultBadge = '⏳ <b>RUNNING (Posisi Terbuka)</b>';
+
       const msg = `⚡ <b>[QUICK TRADE RECORDED]</b>\n` +
                   `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                   `🆔 <b>ID:</b> #${tradeId} | 👤 <b>Akun:</b> <code>${user.username}</code> (${mode})\n` +
                   `📈 <b>Pair:</b> <b>${pair}</b> (${direction === 'BUY' ? '🟢 BUY' : '🔴 SELL'})\n` +
-                  `📦 <b>Lot:</b> ${lot}\n` +
-                  (entry > 0 ? `🎯 <b>Entry:</b> ${entry}\n` : '') +
-                  (sl > 0 ? `🛑 <b>SL:</b> ${sl} | 🎯 <b>TP:</b> ${tp}\n` : '') +
-                  `🕒 <b>Waktu:</b> <b>${sess.timeStr} WIB</b> (${sess.sessionDisplay})\n` +
-                  `🏆 <b>Status:</b> <b>${result}</b>\n` +
-                  `💵 <b>P/L Realized:</b> <b>${signPL}$${pnl.toFixed(2)}</b>\n` +
+                  `📦 <b>Lot Size:</b> <b>${lot}</b>\n` +
+                  (entry > 0 ? `🎯 <b>Entry:</b> <code>${entry}</code>\n` : '') +
+                  (sl > 0 ? `🛑 <b>SL:</b> <code>${sl}</code> | ` : '') +
+                  (tp > 0 ? `🎯 <b>TP:</b> <code>${tp}</code>\n` : (sl > 0 ? '\n' : '')) +
+                  `🕒 <b>Waktu:</b> <b>${sess.timeStr} WIB</b> (${sess.sessionBadge})\n` +
+                  `🏆 <b>Status Outcome:</b> ${resultBadge}\n` +
+                  `💵 <b>Realized P/L:</b> <b>${signPL}${sym}${pnl.toFixed(2)}</b>\n` +
                   `📏 <b>Pips:</b> <b>${signPips}${pips} Pips</b>\n` +
-                  `🎯 <b>Setup:</b> ${setupName}\n` +
-                  (parsedImage ? `📸 <b>Screenshot:</b> Terlampir (Bisa dilihat di web)\n` : '') +
+                  `🎯 <b>Setup:</b> <i>${setupName}</i>\n` +
+                  (parsedImage ? `📸 <b>Screenshot:</b> ✅ Terlampir di Web\n` : '') +
                   `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-                  `⚡ <b>Equity Baru:</b> <b>$${s.currentEquity.toFixed(2)}</b>`;
+                  `⚡ <b>Equity Terkini:</b> <b>${sym}${s.currentEquity.toFixed(2)}</b>\n` +
+                  `🌐 <i>Data langsung tersimpan di Dashboard & Jurnal Web!</i>`;
 
       const quickKeys = [
-        [Markup.button.callback('📝 Jurnal Lagi', 'cmd_start_journal'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
-        [Markup.button.callback('↩️ Hapus Trade Ini', 'cmd_undo')]
+        [Markup.button.callback('📊 Hari Ini (/today)', 'cmd_today'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
+        [Markup.button.callback('📝 Jurnal Lagi', 'cmd_start_journal'), Markup.button.callback('↩️ Hapus Trade Ini', 'cmd_undo')]
       ];
 
       await ctx.reply(msg, { parse_mode: 'HTML', reply_markup: { inline_keyboard: quickKeys } });
@@ -2245,7 +2321,11 @@ export function initTelegramBot(db: any) {
 
     const btns = [
       [Markup.button.callback('🏆 WIN (Profit)', 'cls_res_WIN'), Markup.button.callback('❌ LOSS (Rugi)', 'cls_res_LOSS')],
-      [Markup.button.callback('⚖️ BE (Break Even)', 'cls_res_BE')],
+      [
+        Markup.button.callback('⚖️ BE+ (+Small Profit)', 'cls_res_BE_PLUS'),
+        Markup.button.callback('⚖️ BE (Impas 0)', 'cls_res_BE'),
+        Markup.button.callback('⚖️ BE- (-Small Loss)', 'cls_res_BE_MINUS')
+      ],
       [Markup.button.callback('❌ Batalkan', 'cls_cancel')]
     ];
 
@@ -2349,7 +2429,7 @@ export function initTelegramBot(db: any) {
     ctx: any,
     user: any,
     trade: any,
-    result: 'WIN' | 'LOSS' | 'BE',
+    result: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | string,
     pnl: number,
     imageAfter?: string | null,
     closeNotes?: string | null,
@@ -2360,8 +2440,10 @@ export function initTelegramBot(db: any) {
       if (telegramId) closeSessions.delete(telegramId);
 
       const isNano = user.currency === 'NANO';
-      const isWin = result === 'WIN';
-      const pips = calculatePips(trade.pair || 'XAUUSD', trade.entry_price || 0, trade.tp || 0, pnl, trade.position_size || 0.01, isWin, isNano);
+      const isWinOrBePlus = result === 'WIN' || result === 'BE+';
+      const pips = (result === 'BE' && pnl === 0)
+        ? 0
+        : calculatePips(trade.pair || 'XAUUSD', trade.entry_price || 0, trade.tp || 0, pnl, trade.position_size || 0.01, isWinOrBePlus, isNano);
       
       const finalAfter = imageAfter ? normalizeTradingViewUrl(imageAfter) : null;
       const finalCloseTime = closeTime || getWibTimeAndSession().timeStr;
@@ -2400,6 +2482,12 @@ export function initTelegramBot(db: any) {
       const entryReason = existingNotes.replace(/\s*\|\s*Close:.*$/i, '').trim();
       const cleanCloseReason = closeNotes?.trim() || '';
 
+      let statusBadge = '🏆 <b>WIN (Profit)</b>';
+      if (result === 'BE+') statusBadge = '⚖️ <b>BE+ (Profit Tipis)</b>';
+      else if (result === 'BE') statusBadge = '⚖️ <b>BE (Break Even Impas)</b>';
+      else if (result === 'BE-') statusBadge = '⚖️ <b>BE- (Loss Tipis)</b>';
+      else if (result === 'LOSS') statusBadge = '❌ <b>LOSS (Rugi)</b>';
+
       const card =
         `🏁 <b>[TRADE #${trade.id} RESMI DITUTUP & TERSIMPAN]</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
@@ -2411,7 +2499,7 @@ export function initTelegramBot(db: any) {
         (trade.tp > 0 ? `🎯 <b>TP:</b> <code>${trade.tp}</code>\n` : (trade.sl > 0 ? '\n' : '')) +
         `⏰ <b>Jam Buka:</b> <b>${trade.trade_time || '09:00'} WIB</b>\n` +
         `⏰ <b>Jam Tutup:</b> <b>${finalCloseTime} WIB</b>\n` +
-        `🏆 <b>Status Akhir:</b> <b>${result === 'WIN' ? '🏆 WIN (Profit)' : result === 'LOSS' ? '❌ LOSS (Rugi)' : '⚖️ BE (Break Even)'}</b>\n` +
+        `🏆 <b>Status Akhir:</b> ${statusBadge}\n` +
         `💵 <b>Realized P/L:</b> <b>${signPL}${sym}${pnl.toFixed(2)}</b>\n` +
         `📏 <b>Pips:</b> <b>${signPips}${pips} Pips</b>\n` +
         (entryReason ? `📝 <b>Alasan Entry:</b> <i>${escapeHtml(entryReason)}</i>\n` : '') +
@@ -2496,30 +2584,40 @@ export function initTelegramBot(db: any) {
 
         const remainingTokens = parts.slice(argOffset);
         let pnlVal: number | null = null;
-        let resultVal: 'WIN' | 'LOSS' | 'BE' | null = null;
+        let resultVal: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | null = null;
 
         for (const tok of remainingTokens) {
           const u = tok.toUpperCase();
           if (u === 'WIN' || u === 'PROFIT') resultVal = 'WIN';
           else if (u === 'LOSS' || u === 'RUGI') resultVal = 'LOSS';
-          else if (u === 'BE' || u === 'BREAKEVEN') resultVal = 'BE';
+          else if (u === 'BE+' || u === 'BEPLUS' || u === 'BE_PLUS' || u === '+BE') resultVal = 'BE+';
+          else if (u === 'BE-' || u === 'BEMINUS' || u === 'BE_MINUS' || u === '-BE') resultVal = 'BE-';
+          else if (u === 'BE' || u === 'BREAKEVEN' || u === 'IMPAS') resultVal = 'BE';
           else {
             const num = parseFloat(tok.replace('$', '').replace('+', ''));
             if (!isNaN(num)) {
               pnlVal = num;
-              if (tok.startsWith('-')) resultVal = 'LOSS';
-              else if (tok.startsWith('+')) resultVal = 'WIN';
+              if (tok.startsWith('-') && !resultVal) resultVal = 'LOSS';
+              else if (tok.startsWith('+') && !resultVal) resultVal = 'WIN';
             }
           }
         }
 
-        if (pnlVal !== null) {
+        if (pnlVal !== null || resultVal !== null) {
+          if (pnlVal === null) pnlVal = 0;
+          const tol = Number(user.be_tolerance) || 1.0;
           if (!resultVal) {
-            resultVal = pnlVal > 0 ? 'WIN' : (pnlVal < 0 ? 'LOSS' : 'BE');
+            if (pnlVal >= tol) resultVal = 'WIN';
+            else if (pnlVal > 0.0001 && pnlVal < tol) resultVal = 'BE+';
+            else if (Math.abs(pnlVal) <= 0.0001) resultVal = 'BE';
+            else if (pnlVal < -0.0001 && pnlVal >= -tol) resultVal = 'BE-';
+            else resultVal = 'LOSS';
           }
           if (resultVal === 'LOSS' && pnlVal > 0) pnlVal = -pnlVal;
           if (resultVal === 'WIN' && pnlVal < 0) pnlVal = Math.abs(pnlVal);
-          if (resultVal === 'BE') pnlVal = 0;
+          if (resultVal === 'BE+' && pnlVal < 0) pnlVal = Math.abs(pnlVal);
+          if (resultVal === 'BE-' && pnlVal > 0) pnlVal = -pnlVal;
+          if (resultVal === 'BE' && pnlVal === null) pnlVal = 0;
 
           return await executeTradeClose(ctx, user, targetTrade, resultVal, pnlVal);
         }
@@ -2578,30 +2676,40 @@ export function initTelegramBot(db: any) {
     await startCloseWizardForTrade(ctx, user, tradeRes.rows[0]);
   });
 
-  bot.action(/cls_res_(WIN|LOSS|BE)/, async (ctx: any) => {
+  bot.action(/cls_res_(WIN|LOSS|BE|BE_PLUS|BE_MINUS)/, async (ctx: any) => {
     if (ctx.callbackQuery) ctx.answerCbQuery().catch(() => {});
-    const res = ctx.match[1] as 'WIN' | 'LOSS' | 'BE';
+    const rawRes = ctx.match[1];
     const telegramId = ctx.from?.id?.toString();
     const cs = closeSessions.get(telegramId);
     if (!cs) return ctx.reply('Sesi penutupan telah berakhir. Ketik /closed untuk mulai lagi.');
 
-    cs.result = res;
+    let mappedRes: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' = 'WIN';
+    if (rawRes === 'BE_PLUS') mappedRes = 'BE+';
+    else if (rawRes === 'BE_MINUS') mappedRes = 'BE-';
+    else if (rawRes === 'BE') mappedRes = 'BE';
+    else if (rawRes === 'LOSS') mappedRes = 'LOSS';
+
+    cs.result = mappedRes;
     cs.timestamp = Date.now();
 
-    if (res === 'BE') {
+    if (mappedRes === 'BE') {
       cs.pnl = 0;
       return promptCloseTimeForClose(ctx, cs);
     }
 
     cs.step = 'pnl';
-    const isWin = res === 'WIN';
+    let statusLabel = '🏆 <b>WIN (Profit)</b>';
+    if (mappedRes === 'BE+') statusLabel = '⚖️ <b>BE+ (Profit Tipis)</b>';
+    else if (mappedRes === 'BE-') statusLabel = '⚖️ <b>BE- (Loss Tipis)</b>';
+    else if (mappedRes === 'LOSS') statusLabel = '❌ <b>LOSS (Rugi)</b>';
+
     const msg =
       `💵 <b>TUTUP TRADE #${cs.tradeId} (Langkah 2/5 - Realized P/L)</b>\n` +
       `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-      `Hasil: ${isWin ? '🏆 <b>WIN (Profit)</b>' : '❌ <b>LOSS (Rugi)</b>'}\n\n` +
+      `Hasil: ${statusLabel}\n\n` +
       `Ketik nominal profit/rugi dalam USD / USC di chat:\n` +
-      `• Contoh untung: <code>+125.50</code> atau <code>61.31</code>\n` +
-      `• Contoh rugi: <code>-45.00</code> atau <code>45</code>`;
+      `• Contoh untung: <code>+125.50</code> atau <code>+5.00</code>\n` +
+      `• Contoh rugi: <code>-45.00</code> atau <code>-5.00</code>`;
 
     await ctx.editMessageText(msg, { parse_mode: 'HTML' }).catch(() => ctx.reply(msg, { parse_mode: 'HTML' }));
   });

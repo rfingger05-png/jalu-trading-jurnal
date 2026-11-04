@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { cn } from '../lib/utils';
-import { Clock, PlusCircle, Link as LinkIcon, Image as ImageIcon, Check, RefreshCw } from 'lucide-react';
+import { Clock, PlusCircle, Link as LinkIcon, Image as ImageIcon, Check, RefreshCw, Upload } from 'lucide-react';
 import { resizeImage, authFetch, detectTradingSession, formatImageUrl } from '../utils';
 import { User } from '../types';
 
@@ -29,7 +29,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
   <input
     ref={ref}
     className={cn(
-      "border border-[#262626] p-2 text-xs font-mono text-white focus:outline-none focus:border-[#FF3333] w-full rounded-lg placeholder:text-[#555555] bg-[#0D0D0D] transition-colors",
+      "border border-slate-200 dark:border-zinc-800 p-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-red-600 dark:focus:border-red-500 w-full rounded-lg placeholder:text-slate-400 dark:placeholder:text-zinc-500 bg-white dark:bg-zinc-950 transition-colors shadow-2xs",
       className
     )}
     {...props}
@@ -38,7 +38,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
 Input.displayName = "Input";
 
 export const Label = ({ children, className }: { children: React.ReactNode, className?: string }) => (
-  <label className={cn("text-[10px] uppercase font-bold text-[#A3A3A3] block font-mono tracking-wider", className)}>
+  <label className={cn("text-[10px] uppercase font-bold text-slate-600 dark:text-zinc-400 block font-mono tracking-wider", className)}>
     {children}
   </label>
 );
@@ -70,6 +70,8 @@ export default function TradeForm({
   const [imageAfter, setImageAfter] = useState<string>('');
   const [tvInputBefore, setTvInputBefore] = useState<string>('');
   const [tvInputAfter, setTvInputAfter] = useState<string>('');
+  const [activeBeforeTab, setActiveBeforeTab] = useState<'upload' | 'link'>('link');
+  const [activeAfterTab, setActiveAfterTab] = useState<'upload' | 'link'>('link');
 
   const { register, handleSubmit, watch, reset, setValue, formState: { isValid } } = useForm<FormValues>({
     defaultValues: {
@@ -98,43 +100,60 @@ export default function TradeForm({
   
   // Position size auto calculation
   const pipValue = user?.currency === 'NANO' ? 1 : 10;
-  let calculatedLot = 0.01;
-  if (entryPrice > 0 && sl > 0 && Math.abs(entryPrice - sl) > 0) {
-    const pipsDistance = Math.abs(entryPrice - sl) * 10;
-    calculatedLot = Math.max(0.01, Number((nominalRisk / (pipsDistance * (pipValue / 10))).toFixed(2)));
-  }
+  const calculatedLot = useMemo(() => {
+    if (entryPrice > 0 && sl > 0 && Math.abs(entryPrice - sl) > 0) {
+      const slPips = Math.abs(entryPrice - sl) * 10;
+      const lot = nominalRisk / (slPips * pipValue);
+      return Math.max(0.01, Number(lot.toFixed(2)));
+    }
+    return 0.01;
+  }, [nominalRisk, entryPrice, sl, pipValue]);
+
+  useEffect(() => {
+    if (calculatedLot > 0.01) {
+      setValue('position_size', calculatedLot);
+    }
+  }, [calculatedLot, setValue]);
 
   const onSubmit = async (data: FormValues) => {
-    let realized_pl = data.realized_pl !== null && data.realized_pl !== undefined && String(data.realized_pl) !== '' && !isNaN(Number(data.realized_pl)) ? Number(data.realized_pl) : null;
-    if (data.result === 'Pending') {
-      realized_pl = null;
-    } else if (data.result === 'Breakeven') {
-      realized_pl = 0;
+    let finalPL: number | null = null;
+    if (data.realized_pl !== null && data.realized_pl !== '' && data.realized_pl !== undefined) {
+      finalPL = parseFloat(String(data.realized_pl));
     }
 
-    const finalBefore = (tvInputBefore.trim() || imageBefore || null);
-    const finalAfter = (tvInputAfter.trim() || imageAfter || null);
+    if (data.result === 'Pending') {
+      finalPL = null;
+    } else if (data.result === 'Breakeven') {
+      finalPL = 0;
+    }
+
+    // Auto calculate pips if entry & sl/tp or realized_pl exist
+    let calcPips: number | null = null;
+    const lot = parseFloat(String(data.position_size)) || 0.01;
+    if (finalPL !== null) {
+      calcPips = Number((finalPL / (lot * pipValue)).toFixed(1));
+    }
 
     const payload = {
-      pair: (data.pair || 'XAUUSD').toUpperCase(),
+      pair: data.pair,
       direction: data.direction,
       setup_name: data.setup_name || 'Price Action XAUUSD',
-      entry_price: Number(data.entry_price) || 0,
-      sl: Number(data.sl) || 0,
-      tp: Number(data.tp) || 0,
-      account_balance: Number(data.account_balance),
-      risk_percentage: Number(data.risk_percentage),
-      position_size: Number(data.position_size) || calculatedLot,
-      nominal_risk: nominalRisk,
-      pips: data.pips !== null && data.pips !== undefined && data.pips !== '' && !isNaN(Number(data.pips)) ? Number(data.pips) : null,
-      notes: data.notes || '',
+      entry_price: data.entry_price ? parseFloat(String(data.entry_price)) : null,
+      sl: data.sl ? parseFloat(String(data.sl)) : null,
+      tp: data.tp ? parseFloat(String(data.tp)) : null,
+      account_balance: parseFloat(String(data.account_balance)),
+      risk_percentage: parseFloat(String(data.risk_percentage)),
+      position_size: lot,
+      pips: calcPips,
+      realized_pl: finalPL,
       result: data.result,
-      realized_pl,
-      image: finalBefore || finalAfter || null,
-      image_before: finalBefore,
-      image_after: finalAfter,
-      session: activeSession,
-      trade_time: tradeTime
+      notes: data.notes || '',
+      image_before: tvInputBefore ? tvInputBefore.trim() : (imageBefore || null),
+      image_after: tvInputAfter ? tvInputAfter.trim() : (imageAfter || null),
+      image: tvInputBefore || imageBefore || tvInputAfter || imageAfter || null,
+      trade_time: tradeTime,
+      close_time: data.result !== 'Pending' ? tradeTime : null,
+      session: activeSession
     };
 
     try {
@@ -162,14 +181,14 @@ export default function TradeForm({
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-5 flex flex-col font-mono text-xs">
       
       {/* Header */}
-      <div className="flex items-center justify-between pb-3 border-b border-[#262626]">
+      <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-zinc-800">
         <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-[#FF3333]"></span>
-          <h2 className="text-xs font-bold uppercase tracking-wider text-white">
-            CATAT JURNAL TRADE (XAUUSD)
+          <span className="w-2 h-2 rounded-full bg-red-600 dark:bg-red-500 animate-pulse"></span>
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
+            Catat Jurnal Trade (XAUUSD)
           </h2>
         </div>
-        <span className="text-[10px] text-[#A3A3A3] px-2 py-0.5 rounded bg-[#1A1A1A] border border-[#2D2D2D] font-bold">
+        <span className="text-[10px] text-red-600 dark:text-red-400 px-2 py-0.5 rounded bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-500/30 font-bold">
           XAUUSD AUTO-LOCKED
         </span>
       </div>
@@ -180,9 +199,9 @@ export default function TradeForm({
         {/* Pair: Auto XAUUSD */}
         <div className="flex flex-col gap-1">
           <Label>Instrumen (Pair)</Label>
-          <div className="px-3 py-2 rounded-lg bg-[#141414] border border-[#262626] text-white font-bold flex items-center justify-between">
+          <div className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-slate-100 font-bold flex items-center justify-between">
             <span>XAUUSD</span>
-            <span className="text-[10px] text-[#FF3333] font-normal uppercase">Gold Spot</span>
+            <span className="text-[10px] text-red-600 dark:text-red-400 font-semibold uppercase">Gold Spot</span>
           </div>
           <input type="hidden" {...register('pair')} value="XAUUSD" />
         </div>
@@ -192,7 +211,7 @@ export default function TradeForm({
           <Label>Arah Posisi (Direction)</Label>
           <select
             {...register('direction', { required: true })}
-            className="border border-[#262626] p-2 text-xs font-mono text-white focus:outline-none focus:border-[#FF3333] w-full rounded-lg bg-[#0D0D0D] cursor-pointer font-bold"
+            className="border border-slate-200 dark:border-zinc-800 p-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-red-600 dark:focus:border-red-500 w-full rounded-lg bg-white dark:bg-zinc-950 cursor-pointer font-bold shadow-2xs"
           >
             <option value="Buy">🟢 BUY (Long)</option>
             <option value="Sell">🔴 SELL (Short)</option>
@@ -217,7 +236,7 @@ export default function TradeForm({
             <button
               type="button"
               onClick={() => setTradeTime(getNowWibTime())}
-              className="text-[9px] text-[#FF3333] hover:underline flex items-center gap-1 cursor-pointer"
+              className="text-[9px] text-red-600 dark:text-red-400 hover:underline flex items-center gap-1 cursor-pointer font-bold"
             >
               <RefreshCw size={10} /> Sekarang
             </button>
@@ -230,7 +249,7 @@ export default function TradeForm({
               placeholder="HH:mm (cth: 15:30)"
               className="font-bold"
             />
-            <span className="text-[10px] px-2 py-2 rounded bg-[#181818] border border-[#262626] text-[#A3A3A3] whitespace-nowrap">
+            <span className="text-[10px] px-2 py-2 rounded bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 whitespace-nowrap">
               {activeSession}
             </span>
           </div>
@@ -241,7 +260,7 @@ export default function TradeForm({
           <Label>Hasil Trade (Outcome)</Label>
           <select
             {...register('result')}
-            className="border border-[#262626] p-2 text-xs font-mono text-white focus:outline-none focus:border-[#FF3333] w-full rounded-lg bg-[#0D0D0D] cursor-pointer font-bold"
+            className="border border-slate-200 dark:border-zinc-800 p-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-red-600 dark:focus:border-red-500 w-full rounded-lg bg-white dark:bg-zinc-950 cursor-pointer font-bold shadow-2xs"
           >
             <option value="Win">🏆 Win (Profit)</option>
             <option value="Loss">❌ Loss (Rugi)</option>
@@ -293,69 +312,101 @@ export default function TradeForm({
       {/* ======================================================== */}
       {/* DUAL SCREENSHOT INPUT: BEFORE & AFTER (Upload / TV Link) */}
       {/* ======================================================== */}
-      <div className="p-4 rounded-xl bg-[#141414] border border-[#262626] space-y-4">
-        <div className="flex items-center justify-between pb-2 border-b border-[#262626]">
+      <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 space-y-4 shadow-sm">
+        <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-zinc-800">
           <div className="flex items-center gap-2">
-            <ImageIcon size={14} className="text-[#FF3333]" />
-            <span className="text-xs font-bold uppercase tracking-wider text-white">
+            <ImageIcon size={14} className="text-red-600 dark:text-red-500" />
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
               Screenshot Chart (Before &amp; After)
             </span>
           </div>
-          <span className="text-[10px] text-[#A3A3A3]">
-            Bisa Upload File atau Tempel Link TradingView
+          <span className="text-[10px] text-slate-500 dark:text-zinc-400">
+            Upload File atau Tempel Link TradingView
           </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           
           {/* 1. BEFORE (Entry Setup) */}
-          <div className="space-y-2 p-3 rounded-lg bg-[#0D0D0D] border border-[#262626]">
+          <div className="space-y-3 p-3.5 rounded-lg bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-black uppercase text-[#FF3333] px-1.5 py-0.5 rounded bg-[#FF3333]/20 border border-[#FF3333]/40">
+              <span className="text-[10px] font-black uppercase text-red-600 dark:text-red-400 px-2 py-0.5 rounded bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-500/30">
                 1. BEFORE (ENTRY)
               </span>
               {(imageBefore || tvInputBefore) && (
-                <span className="text-[10px] text-white font-bold flex items-center gap-1">
-                  <Check size={12} className="text-white" /> Terpasang
+                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
+                  <Check size={12} /> Terpasang
                 </span>
               )}
             </div>
 
-            {/* TradingView Link Input */}
-            <div className="flex items-center gap-1.5">
-              <LinkIcon size={12} className="text-[#A3A3A3]" />
-              <input
-                type="text"
-                placeholder="Tempel link TradingView (cth: https://www.tradingview.com/x/...)"
-                value={tvInputBefore}
-                onChange={(e) => {
-                  setTvInputBefore(e.target.value);
-                  if (e.target.value) setImageBefore('');
-                }}
-                className="w-full bg-transparent text-xs text-white placeholder-[#555555] outline-none border-b border-[#262626] focus:border-[#FF3333] py-1"
-              />
+            {/* Toggle Tab: TradingView Link vs Upload File */}
+            <div className="flex rounded-md p-0.5 bg-slate-200/80 dark:bg-zinc-900 text-[10px] font-bold">
+              <button
+                type="button"
+                onClick={() => setActiveBeforeTab('link')}
+                className={cn(
+                  "flex-1 py-1 rounded transition-colors text-center cursor-pointer",
+                  activeBeforeTab === 'link'
+                    ? "bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs"
+                    : "text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white"
+                )}
+              >
+                Link TradingView
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveBeforeTab('upload')}
+                className={cn(
+                  "flex-1 py-1 rounded transition-colors text-center cursor-pointer",
+                  activeBeforeTab === 'upload'
+                    ? "bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs"
+                    : "text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white"
+                )}
+              >
+                Upload Gambar
+              </button>
             </div>
 
-            <div className="text-[10px] text-[#737373] text-center">--- atau upload gambar ---</div>
-
-            {/* File Upload */}
-            <input 
-              type="file" 
-              accept="image/*"
-              className="text-[11px] text-[#A3A3A3] file:mr-2 file:py-1 file:px-2.5 file:border file:border-[#262626] file:text-[10px] file:font-mono file:rounded file:bg-[#181818] file:text-white hover:file:border-[#FF3333] cursor-pointer w-full"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  const compressed = await resizeImage(file);
-                  setImageBefore(compressed);
-                  setTvInputBefore('');
-                }
-              }}
-            />
+            {activeBeforeTab === 'link' ? (
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800">
+                <LinkIcon size={12} className="text-slate-400 dark:text-zinc-500 shrink-0" />
+                <input
+                  type="text"
+                  placeholder="https://www.tradingview.com/x/..."
+                  value={tvInputBefore}
+                  onChange={(e) => {
+                    setTvInputBefore(e.target.value);
+                    if (e.target.value) setImageBefore('');
+                  }}
+                  className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none"
+                />
+              </div>
+            ) : (
+              <label className="flex items-center justify-center gap-2 p-2.5 rounded-lg border border-dashed border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-850 cursor-pointer text-slate-600 dark:text-zinc-300 transition-colors">
+                <Upload size={13} className="text-red-600 dark:text-red-500 shrink-0" />
+                <span className="text-[11px] font-semibold truncate">
+                  {imageBefore ? 'Ganti File Gambar' : 'Pilih File Screenshot'}
+                </span>
+                <input 
+                  type="file" 
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      const compressed = await resizeImage(file);
+                      setImageBefore(compressed);
+                      setTvInputBefore('');
+                    }
+                  }}
+                />
+              </label>
+            )}
 
             {/* Preview Before */}
             {(imageBefore || tvInputBefore) && (
-              <div className="relative aspect-16/9 bg-black rounded overflow-hidden border border-[#333333] mt-2">
+              <div className="relative aspect-16/9 bg-slate-950 rounded-lg overflow-hidden border border-slate-200 dark:border-zinc-800 mt-2">
                 <img 
                   src={formatImageUrl(tvInputBefore || imageBefore)} 
                   alt="Preview Before" 
@@ -366,53 +417,85 @@ export default function TradeForm({
           </div>
 
           {/* 2. AFTER (Outcome / Exit) */}
-          <div className="space-y-2 p-3 rounded-lg bg-[#0D0D0D] border border-[#262626]">
+          <div className="space-y-3 p-3.5 rounded-lg bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-black uppercase text-white px-1.5 py-0.5 rounded bg-[#181818] border border-[#333333]">
+              <span className="text-[10px] font-black uppercase text-slate-700 dark:text-zinc-300 px-2 py-0.5 rounded bg-slate-200 dark:bg-zinc-800 border border-slate-300 dark:border-zinc-700">
                 2. AFTER (OUTCOME)
               </span>
               {(imageAfter || tvInputAfter) && (
-                <span className="text-[10px] text-white font-bold flex items-center gap-1">
-                  <Check size={12} className="text-white" /> Terpasang
+                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
+                  <Check size={12} /> Terpasang
                 </span>
               )}
             </div>
 
-            {/* TradingView Link Input */}
-            <div className="flex items-center gap-1.5">
-              <LinkIcon size={12} className="text-[#A3A3A3]" />
-              <input
-                type="text"
-                placeholder="Tempel link TradingView (cth: https://www.tradingview.com/x/...)"
-                value={tvInputAfter}
-                onChange={(e) => {
-                  setTvInputAfter(e.target.value);
-                  if (e.target.value) setImageAfter('');
-                }}
-                className="w-full bg-transparent text-xs text-white placeholder-[#555555] outline-none border-b border-[#262626] focus:border-[#FF3333] py-1"
-              />
+            {/* Toggle Tab: TradingView Link vs Upload File */}
+            <div className="flex rounded-md p-0.5 bg-slate-200/80 dark:bg-zinc-900 text-[10px] font-bold">
+              <button
+                type="button"
+                onClick={() => setActiveAfterTab('link')}
+                className={cn(
+                  "flex-1 py-1 rounded transition-colors text-center cursor-pointer",
+                  activeAfterTab === 'link'
+                    ? "bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs"
+                    : "text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white"
+                )}
+              >
+                Link TradingView
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveAfterTab('upload')}
+                className={cn(
+                  "flex-1 py-1 rounded transition-colors text-center cursor-pointer",
+                  activeAfterTab === 'upload'
+                    ? "bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs"
+                    : "text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white"
+                )}
+              >
+                Upload Gambar
+              </button>
             </div>
 
-            <div className="text-[10px] text-[#737373] text-center">--- atau upload gambar ---</div>
-
-            {/* File Upload */}
-            <input 
-              type="file" 
-              accept="image/*"
-              className="text-[11px] text-[#A3A3A3] file:mr-2 file:py-1 file:px-2.5 file:border file:border-[#262626] file:text-[10px] file:font-mono file:rounded file:bg-[#181818] file:text-white hover:file:border-[#FF3333] cursor-pointer w-full"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  const compressed = await resizeImage(file);
-                  setImageAfter(compressed);
-                  setTvInputAfter('');
-                }
-              }}
-            />
+            {activeAfterTab === 'link' ? (
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800">
+                <LinkIcon size={12} className="text-slate-400 dark:text-zinc-500 shrink-0" />
+                <input
+                  type="text"
+                  placeholder="https://www.tradingview.com/x/..."
+                  value={tvInputAfter}
+                  onChange={(e) => {
+                    setTvInputAfter(e.target.value);
+                    if (e.target.value) setImageAfter('');
+                  }}
+                  className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none"
+                />
+              </div>
+            ) : (
+              <label className="flex items-center justify-center gap-2 p-2.5 rounded-lg border border-dashed border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-850 cursor-pointer text-slate-600 dark:text-zinc-300 transition-colors">
+                <Upload size={13} className="text-red-600 dark:text-red-500 shrink-0" />
+                <span className="text-[11px] font-semibold truncate">
+                  {imageAfter ? 'Ganti File Gambar' : 'Pilih File Screenshot'}
+                </span>
+                <input 
+                  type="file" 
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      const compressed = await resizeImage(file);
+                      setImageAfter(compressed);
+                      setTvInputAfter('');
+                    }
+                  }}
+                />
+              </label>
+            )}
 
             {/* Preview After */}
             {(imageAfter || tvInputAfter) && (
-              <div className="relative aspect-16/9 bg-black rounded overflow-hidden border border-[#333333] mt-2">
+              <div className="relative aspect-16/9 bg-slate-950 rounded-lg overflow-hidden border border-slate-200 dark:border-zinc-800 mt-2">
                 <img 
                   src={formatImageUrl(tvInputAfter || imageAfter)} 
                   alt="Preview After" 
@@ -431,7 +514,7 @@ export default function TradeForm({
         <textarea
           {...register('notes')}
           rows={2}
-          className="w-full border border-[#262626] p-2.5 text-xs font-mono focus:outline-none focus:border-[#FF3333] rounded-lg text-white placeholder-[#555555] bg-[#0D0D0D] resize-none"
+          className="w-full border border-slate-200 dark:border-zinc-800 p-2.5 text-xs font-mono focus:outline-none focus:border-red-600 dark:focus:border-red-500 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 bg-white dark:bg-zinc-950 resize-none shadow-2xs"
           placeholder="Alasan open posisi, konfirmasi timeframe, atau catatan psikologi trader (opsional)..."
         />
       </div>
@@ -440,7 +523,7 @@ export default function TradeForm({
       <button
         type="submit"
         disabled={!isValid}
-        className="w-full py-3 bg-[#FF3333] hover:bg-[#E62E2E] text-white text-xs font-black uppercase tracking-wider rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-md cursor-pointer flex items-center justify-center gap-2"
+        className="w-full py-3 bg-red-600 hover:bg-red-700 dark:bg-red-500 dark:hover:bg-red-600 text-white text-xs font-black uppercase tracking-wider rounded-xl transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm cursor-pointer flex items-center justify-center gap-2"
       >
         <PlusCircle size={15} />
         <span>Simpan Transaksi ke Jurnal</span>

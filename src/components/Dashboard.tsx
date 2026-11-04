@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { Trade, User } from '../types';
 import { cn } from '../lib/utils';
 import { subDays, startOfDay, format } from 'date-fns';
@@ -28,6 +28,7 @@ import {
   ReferenceLine
 } from 'recharts';
 import QuickLotDisplay from './QuickLotDisplay';
+import { summarizeOutcomes, classifyTradeOutcome, getOutcomeBadgeClasses } from '../lib/tradeClassification';
 
 interface DashboardProps {
   trades: Trade[];
@@ -61,6 +62,20 @@ export default function Dashboard({
 
   // Info Tooltip for Consistency Matrix
   const [showMatrixLegend, setShowMatrixLegend] = useState<boolean>(false);
+
+  // Reactive detection of Dark Mode for SVG Chart elements
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    return typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  });
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      setIsDarkMode(document.documentElement.classList.contains('dark'));
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
 
   // Baseline starting balance reference
   const startingBalance = useMemo(() => {
@@ -142,53 +157,26 @@ export default function Dashboard({
     return currentEquity - pnlInPeriod;
   }, [selectedPeriod, startingBalance, periodTrades, currentEquity]);
 
-  // 4 Core Metrics
+  // 4 Core Metrics & Smart BE Classification
   const coreMetrics = useMemo(() => {
-    const totalTrades = periodTrades.length;
-    const wins = periodTrades.filter(t => (t.result || '').toLowerCase() === 'win');
-    const losses = periodTrades.filter(t => (t.result || '').toLowerCase() === 'loss');
+    const tolerance = user?.be_tolerance !== undefined && user?.be_tolerance !== null ? Number(user.be_tolerance) : 1.0;
+    const summary = summarizeOutcomes(periodTrades, tolerance);
 
-    const totalWins = wins.length;
-    const totalLosses = losses.length;
-
-    // 1. Net Realized P/L
-    const netRealizedPL = periodTrades.reduce((acc, t) => acc + (t.realized_pl || 0), 0);
+    const netRealizedPL = summary.netRealizedPL;
     const returnPercent = periodBaseEquity > 0 ? (netRealizedPL / periodBaseEquity) * 100 : 0;
 
-    // 2. Win Rate
-    const winRate = totalTrades > 0 ? Math.round((totalWins / totalTrades) * 100) : 0;
-
-    // 3. Profit Factor
-    const grossProfit = wins.reduce((acc, t) => acc + (t.realized_pl || 0), 0);
-    const grossLoss = Math.abs(losses.reduce((acc, t) => acc + (t.realized_pl || 0), 0));
-    const profitFactor = grossLoss > 0 
-      ? Number((grossProfit / grossLoss).toFixed(2)) 
-      : grossProfit > 0 ? 99.9 : 0;
-
-    // 4. Total Pips & Avg R:R
-    const totalPips = periodTrades.reduce((acc, t) => {
-      const p = (t.pips !== null && t.pips !== undefined && !isNaN(Number(t.pips))) ? Number(t.pips) : 0;
-      return acc + p;
-    }, 0);
-
-    const avgWin = totalWins > 0 ? grossProfit / totalWins : 0;
-    const avgLoss = totalLosses > 0 ? grossLoss / totalLosses : 0;
+    const avgWin = summary.wins > 0 ? summary.grossProfit / summary.wins : 0;
+    const avgLoss = summary.losses > 0 ? summary.grossLoss / summary.losses : 0;
     const avgRR = avgLoss > 0 ? Number((avgWin / avgLoss).toFixed(2)) : (avgWin > 0 ? 1.0 : 0);
 
     return {
+      ...summary,
+      tolerance,
       netRealizedPL,
       returnPercent,
-      winRate,
-      totalWins,
-      totalLosses,
-      totalTrades,
-      profitFactor,
-      grossProfit,
-      grossLoss,
-      totalPips: Math.round(totalPips),
       avgRR
     };
-  }, [periodTrades, periodBaseEquity]);
+  }, [periodTrades, periodBaseEquity, user?.be_tolerance]);
 
   // Chart Data preparation (Clean line chart with short vertical height)
   const chartData = useMemo(() => {
@@ -329,8 +317,13 @@ export default function Dashboard({
     }
   };
 
+  // Recharts theme colors
+  const chartStrokeColor = isDarkMode ? '#EF4444' : '#DC2626';
+  const chartAxisStroke = isDarkMode ? '#71717A' : '#94A3B8';
+  const chartGridStroke = isDarkMode ? '#27272A' : '#E2E8F0';
+
   return (
-    <div className="flex-1 overflow-y-auto bg-[#0D0D0D] text-white font-sans selection:bg-[#2D2D2D]">
+    <div className="flex-1 overflow-y-auto bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-slate-50 font-sans selection:bg-red-500/20">
       <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
 
         {/* ======================================================== */}
@@ -347,22 +340,22 @@ export default function Dashboard({
         {/* ======================================================== */}
         <div className="space-y-3">
           {/* Period Filter Bar */}
-          <div className="flex items-center justify-between gap-3 bg-[#1A1A1A] px-3.5 py-2.5 rounded-lg border border-[#2D2D2D]">
+          <div className="flex items-center justify-between gap-3 bg-white dark:bg-zinc-900 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 shadow-sm">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#A3A3A3] flex items-center gap-1.5">
-                <CalendarDays size={13} className="text-[#FF3333]" />
+              <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400 flex items-center gap-1.5">
+                <CalendarDays size={13} className="text-red-600 dark:text-red-500" />
                 Range:
               </span>
-              <span className="text-xs font-mono text-white font-bold">
+              <span className="text-xs font-mono text-slate-900 dark:text-slate-50 font-bold">
                 {periodLabel}
               </span>
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#121212] text-[#A3A3A3] border border-[#262626]">
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 dark:bg-zinc-950 dark:text-zinc-400 dark:border-zinc-800">
                 {periodTrades.length} trades
               </span>
             </div>
 
             {/* Filter Buttons */}
-            <div className="flex items-center bg-[#121212] border border-[#262626] rounded-md p-0.5 text-xs font-mono">
+            <div className="flex items-center bg-slate-100 border border-slate-200 dark:bg-zinc-950 dark:border-zinc-800 rounded-md p-0.5 text-xs font-mono">
               {(['TODAY', '7D', '30D', 'ALL'] as const).map(period => (
                 <button
                   key={period}
@@ -370,8 +363,8 @@ export default function Dashboard({
                   className={cn(
                     "px-2.5 sm:px-3 py-1 rounded transition-colors cursor-pointer",
                     selectedPeriod === period
-                      ? "bg-[#2D2D2D] text-white font-bold shadow-xs border border-[#3D3D3D]"
-                      : "text-[#A3A3A3] hover:text-white"
+                      ? "bg-white dark:bg-zinc-800 text-slate-900 dark:text-slate-50 font-bold shadow-xs border border-slate-200 dark:border-zinc-700"
+                      : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-slate-50"
                   )}
                 >
                   {period === 'TODAY' ? 'Today' : period === '7D' ? '7D' : period === '30D' ? '30D' : 'All'}
@@ -384,23 +377,23 @@ export default function Dashboard({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
 
             {/* Card 1: Net Realized P/L */}
-            <div className="bg-[#1A1A1A] rounded-xl border border-[#2D2D2D] p-4 sm:p-5 flex flex-col justify-between shadow-xs">
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 sm:p-5 flex flex-col justify-between shadow-sm">
               <div>
-                <div className="flex items-center justify-between pb-1.5 border-b border-[#262626] mb-2">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#A3A3A3] font-semibold">
+                <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-zinc-800 mb-2">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-zinc-400 font-semibold">
                     Net Realized P/L
                   </span>
-                  <DollarSign size={13} className="text-[#A3A3A3]" />
+                  <DollarSign size={13} className="text-slate-400 dark:text-zinc-500" />
                 </div>
-                <div className="text-xl sm:text-2xl font-extrabold font-mono tracking-tight text-white tabular-nums">
+                <div className="text-xl sm:text-2xl font-extrabold font-mono tracking-tight text-slate-900 dark:text-slate-50 tabular-nums">
                   {coreMetrics.netRealizedPL >= 0 ? '+' : ''}{formatCurrency(coreMetrics.netRealizedPL, user?.currency)}
                 </div>
               </div>
-              <div className="mt-3 pt-2 border-t border-[#262626] flex items-center justify-between text-[11px] font-mono">
-                <span className="text-[#A3A3A3]">Growth:</span>
+              <div className="mt-3 pt-2 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between text-[11px] font-mono">
+                <span className="text-slate-500 dark:text-zinc-400">Growth:</span>
                 <span className={cn(
                   "font-bold tabular-nums",
-                  coreMetrics.returnPercent < 0 ? "text-[#FF3333]" : "text-white"
+                  coreMetrics.returnPercent < 0 ? "text-red-600 dark:text-red-500" : "text-emerald-600 dark:text-emerald-400"
                 )}>
                   {coreMetrics.returnPercent >= 0 ? '+' : ''}{coreMetrics.returnPercent.toFixed(2)}%
                 </span>
@@ -408,75 +401,134 @@ export default function Dashboard({
             </div>
 
             {/* Card 2: Current Equity */}
-            <div className="bg-[#1A1A1A] rounded-xl border border-[#2D2D2D] p-4 sm:p-5 flex flex-col justify-between shadow-xs">
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 sm:p-5 flex flex-col justify-between shadow-sm">
               <div>
-                <div className="flex items-center justify-between pb-1.5 border-b border-[#262626] mb-2">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#A3A3A3] font-semibold">
+                <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-zinc-800 mb-2">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-zinc-400 font-semibold">
                     Current Equity
                   </span>
-                  <Scale size={13} className="text-[#A3A3A3]" />
+                  <Scale size={13} className="text-slate-400 dark:text-zinc-500" />
                 </div>
-                <div className="text-xl sm:text-2xl font-extrabold font-mono tracking-tight text-white tabular-nums">
+                <div className="text-xl sm:text-2xl font-extrabold font-mono tracking-tight text-slate-900 dark:text-slate-50 tabular-nums">
                   {formatCurrency(currentEquity, user?.currency)}
                 </div>
               </div>
-              <div className="mt-3 pt-2 border-t border-[#262626] flex items-center justify-between text-[11px] font-mono text-[#A3A3A3]">
+              <div className="mt-3 pt-2 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-zinc-400">
                 <span>Starting Bal:</span>
-                <span className="text-white font-medium tabular-nums">
+                <span className="text-slate-900 dark:text-slate-50 font-medium tabular-nums">
                   {formatCurrency(startingBalance, user?.currency)}
                 </span>
               </div>
             </div>
 
-            {/* Card 3: Win Rate */}
-            <div className="bg-[#1A1A1A] rounded-xl border border-[#2D2D2D] p-4 sm:p-5 flex flex-col justify-between shadow-xs">
+            {/* Card 3: Smart Win Rate */}
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 sm:p-5 flex flex-col justify-between shadow-sm">
               <div>
-                <div className="flex items-center justify-between pb-1.5 border-b border-[#262626] mb-2">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#A3A3A3] font-semibold">
+                <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-zinc-800 mb-2">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-zinc-400 font-semibold">
                     Win Rate
                   </span>
-                  <Percent size={13} className="text-[#A3A3A3]" />
+                  <Percent size={13} className="text-slate-400 dark:text-zinc-500" />
                 </div>
                 <div className="flex items-baseline gap-2">
-                  <span className="text-xl sm:text-2xl font-extrabold font-mono tracking-tight text-white tabular-nums">
-                    {coreMetrics.totalTrades > 0 ? `${coreMetrics.winRate}%` : '--'}
+                  <span className="text-xl sm:text-2xl font-extrabold font-mono tracking-tight text-slate-900 dark:text-slate-50 tabular-nums">
+                    {coreMetrics.wins + coreMetrics.losses > 0 ? `${coreMetrics.winRate}%` : '--'}
                   </span>
-                  {coreMetrics.totalTrades > 0 && (
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#201010] text-[#FF3333] border border-[#FF3333]/30 font-bold">
-                      {coreMetrics.totalWins}W
+                  {coreMetrics.wins > 0 && (
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/30 font-bold">
+                      {coreMetrics.wins}W
                     </span>
                   )}
                 </div>
               </div>
-              <div className="mt-3 pt-2 border-t border-[#262626] flex items-center justify-between text-[11px] font-mono">
-                <span className="text-[#A3A3A3]">Win / Loss Ratio:</span>
-                <span className="text-white font-medium">
-                  {coreMetrics.totalWins}W · {coreMetrics.totalLosses}L
+              <div className="mt-3 pt-2 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between text-[11px] font-mono">
+                <span className="text-slate-500 dark:text-zinc-400">Decisive Ratio:</span>
+                <span className="text-slate-900 dark:text-slate-50 font-medium">
+                  {coreMetrics.wins}W · {coreMetrics.losses}L
                 </span>
               </div>
             </div>
 
             {/* Card 4: Total Pips / Avg R:R */}
-            <div className="bg-[#1A1A1A] rounded-xl border border-[#2D2D2D] p-4 sm:p-5 flex flex-col justify-between shadow-xs">
+            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 sm:p-5 flex flex-col justify-between shadow-sm">
               <div>
-                <div className="flex items-center justify-between pb-1.5 border-b border-[#262626] mb-2">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#A3A3A3] font-semibold">
+                <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-zinc-800 mb-2">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-zinc-400 font-semibold">
                     Total Pips / Avg R:R
                   </span>
-                  <Flame size={13} className="text-[#FF3333]" />
+                  <Flame size={13} className="text-red-600 dark:text-red-500" />
                 </div>
-                <div className="text-xl sm:text-2xl font-extrabold font-mono tracking-tight text-white tabular-nums">
-                  {coreMetrics.totalPips >= 0 ? '+' : ''}{coreMetrics.totalPips} <span className="text-xs text-[#A3A3A3] font-normal">pips</span>
+                <div className="text-xl sm:text-2xl font-extrabold font-mono tracking-tight text-slate-900 dark:text-slate-50 tabular-nums">
+                  {coreMetrics.totalPips >= 0 ? '+' : ''}{coreMetrics.totalPips} <span className="text-xs text-slate-400 dark:text-zinc-400 font-normal">pips</span>
                 </div>
               </div>
-              <div className="mt-3 pt-2 border-t border-[#262626] flex items-center justify-between text-[11px] font-mono text-[#A3A3A3]">
+              <div className="mt-3 pt-2 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-zinc-400">
                 <span>Avg R:R:</span>
-                <span className="text-[#FF3333] font-bold tabular-nums">
+                <span className="text-red-600 dark:text-red-500 font-bold tabular-nums">
                   1:{coreMetrics.avgRR}
                 </span>
               </div>
             </div>
 
+          </div>
+
+          {/* Smart Break Even Classification Breakdown Strip */}
+          <div className="p-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono shadow-sm">
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-zinc-400">
+                Smart BE Outcomes:
+              </span>
+              <span className="text-[10px] text-slate-400 dark:text-zinc-500">
+                (Toleransi: ${coreMetrics.tolerance.toFixed(2)})
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* WIN */}
+              <div className="px-2 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-[#0F291E] dark:text-[#22C55E] dark:border-[#22C55E]/40 flex items-center gap-1.5 font-bold">
+                <span>WIN</span>
+                <span className="px-1 py-0.2 rounded bg-emerald-200/60 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-300 text-[10px] tabular-nums">
+                  {coreMetrics.wins}
+                </span>
+              </div>
+
+              {/* BE+ */}
+              <div className="px-2 py-1 rounded-md bg-emerald-50/70 text-emerald-800 border border-emerald-300 dark:bg-[#0F2417] dark:text-[#4ADE80] dark:border-[#4ADE80]/40 flex items-center gap-1.5 font-bold">
+                <span>BE+</span>
+                <span className="px-1 py-0.2 rounded bg-emerald-200/60 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-300 text-[10px] tabular-nums">
+                  {coreMetrics.bePlus}
+                </span>
+              </div>
+
+              {/* BE */}
+              <div className="px-2 py-1 rounded-md bg-slate-100 text-slate-700 border border-slate-300 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700 flex items-center gap-1.5 font-bold">
+                <span>BE</span>
+                <span className="px-1 py-0.2 rounded bg-slate-200 dark:bg-zinc-700 text-slate-800 dark:text-zinc-200 text-[10px] tabular-nums">
+                  {coreMetrics.be}
+                </span>
+              </div>
+
+              {/* BE- */}
+              <div className="px-2 py-1 rounded-md bg-amber-50 text-amber-800 border border-amber-300 dark:bg-[#2A1D0D] dark:text-[#FB923C] dark:border-[#FB923C]/40 flex items-center gap-1.5 font-bold">
+                <span>BE-</span>
+                <span className="px-1 py-0.2 rounded bg-amber-200/60 dark:bg-amber-950 text-amber-900 dark:text-amber-300 text-[10px] tabular-nums">
+                  {coreMetrics.beMinus}
+                </span>
+              </div>
+
+              {/* LOSS */}
+              <div className="px-2 py-1 rounded-md bg-rose-50 text-rose-700 border border-rose-200 dark:bg-[#251010] dark:text-red-500 dark:border-red-500/40 flex items-center gap-1.5 font-bold">
+                <span>LOSS</span>
+                <span className="px-1 py-0.2 rounded bg-rose-200/60 dark:bg-rose-950 text-rose-900 dark:text-rose-300 text-[10px] tabular-nums">
+                  {coreMetrics.losses}
+                </span>
+              </div>
+
+              {/* Total Trades Divider */}
+              <div className="text-[11px] text-slate-500 dark:text-zinc-400 pl-2 border-l border-slate-200 dark:border-zinc-800">
+                Total: <strong className="text-slate-900 dark:text-slate-50 tabular-nums">{coreMetrics.totalClosed}</strong>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -488,34 +540,34 @@ export default function Dashboard({
             setEditingTargetValue(String(growthPhase.targetBalance));
             setShowMilestoneModal(true);
           }}
-          className="bg-[#1A1A1A] hover:bg-[#202020] border border-[#2D2D2D] hover:border-[#FF3333]/50 rounded-xl p-4 transition-all duration-200 cursor-pointer shadow-xs group"
+          className="bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800/80 border border-slate-200 dark:border-zinc-800 hover:border-red-600/40 dark:hover:border-red-500/50 rounded-xl p-4 transition-all duration-200 cursor-pointer shadow-sm group"
           title="Klik untuk membuka detail target milestone & edit target"
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-2.5">
             <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-[#FF3333] animate-pulse"></span>
-              <span className="text-xs font-mono font-bold uppercase tracking-wider text-white">
+              <span className="w-2 h-2 rounded-full bg-red-600 dark:bg-red-500 animate-pulse"></span>
+              <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-900 dark:text-slate-50">
                 Account Growth: {growthPhase.phaseName}
               </span>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#201010] text-[#FF3333] border border-[#FF3333]/40 font-bold">
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-red-50 text-red-600 border border-red-200 dark:bg-red-950/60 dark:text-red-400 dark:border-red-500/40 font-bold">
                 {growthPhase.percent}% Reached
               </span>
             </div>
 
-            <div className="flex items-center gap-3 text-xs font-mono text-[#A3A3A3]">
-              <span>Target: <strong className="text-white">{formatCurrency(growthPhase.targetBalance, user?.currency)}</strong></span>
-              <span className="text-[#404040]">·</span>
-              <span>Sisa: <strong className="text-[#FF3333]">{formatCurrency(growthPhase.remaining, user?.currency)}</strong></span>
-              <span className="text-xs text-[#FF3333] font-bold group-hover:translate-x-0.5 transition-transform">
+            <div className="flex items-center gap-3 text-xs font-mono text-slate-500 dark:text-zinc-400">
+              <span>Target: <strong className="text-slate-900 dark:text-slate-50">{formatCurrency(growthPhase.targetBalance, user?.currency)}</strong></span>
+              <span className="text-slate-300 dark:text-zinc-700">·</span>
+              <span>Sisa: <strong className="text-red-600 dark:text-red-500">{formatCurrency(growthPhase.remaining, user?.currency)}</strong></span>
+              <span className="text-xs text-red-600 dark:text-red-500 font-bold group-hover:translate-x-0.5 transition-transform">
                 &gt;
               </span>
             </div>
           </div>
 
           {/* Slim Progress Bar with Glowing Crimson Red Fill */}
-          <div className="w-full bg-[#121212] h-2 rounded-full overflow-hidden border border-[#262626]">
+          <div className="w-full bg-slate-100 dark:bg-zinc-950 h-2 rounded-full overflow-hidden border border-slate-200 dark:border-zinc-800">
             <div 
-              className="bg-[#FF3333] h-full rounded-full transition-all duration-500 shadow-[0_0_12px_rgba(255,51,51,0.6)]"
+              className="bg-red-600 dark:bg-red-500 h-full rounded-full transition-all duration-500 shadow-[0_0_12px_rgba(220,38,38,0.4)] dark:shadow-[0_0_12px_rgba(239,68,68,0.6)]"
               style={{ width: `${Math.min(100, Math.max(2, growthPhase.percent))}%` }}
             ></div>
           </div>
@@ -527,18 +579,18 @@ export default function Dashboard({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
 
           {/* Left Column: Account Equity Growth Chart */}
-          <div className="bg-[#1A1A1A] rounded-xl border border-[#2D2D2D] p-5 shadow-xs flex flex-col justify-between">
-            <div className="flex items-center justify-between pb-3 border-b border-[#2D2D2D] mb-3">
+          <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-5 shadow-sm flex flex-col justify-between">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-zinc-800 mb-3">
               <div>
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-white font-mono">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-slate-50 font-mono">
                   Account Equity Growth
                 </h3>
               </div>
               <div className="flex items-center gap-3 text-xs font-mono">
-                <span className="text-[10px] text-[#A3A3A3]">
+                <span className="text-[10px] text-slate-500 dark:text-zinc-400">
                   Start: {formatCurrency(startingBalance, user?.currency)}
                 </span>
-                <span className="text-[10px] text-white font-bold">
+                <span className="text-[10px] text-slate-900 dark:text-slate-50 font-bold">
                   Now: {formatCurrency(currentEquity, user?.currency)}
                 </span>
               </div>
@@ -549,21 +601,21 @@ export default function Dashboard({
                 <AreaChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="equityRedGradient" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#FF3333" stopOpacity={0.25} />
-                      <stop offset="95%" stopColor="#FF3333" stopOpacity={0.0} />
+                      <stop offset="5%" stopColor={chartStrokeColor} stopOpacity={0.25} />
+                      <stop offset="95%" stopColor={chartStrokeColor} stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
                   <XAxis 
                     dataKey="date" 
-                    stroke="#555555" 
+                    stroke={chartAxisStroke} 
                     fontSize={10} 
                     fontFamily="monospace"
                     tickLine={false} 
-                    axisLine={{ stroke: '#2D2D2D' }}
+                    axisLine={{ stroke: chartGridStroke }}
                     minTickGap={30}
                   />
                   <YAxis 
-                    stroke="#555555" 
+                    stroke={chartAxisStroke} 
                     fontSize={10} 
                     fontFamily="monospace"
                     tickLine={false} 
@@ -581,20 +633,23 @@ export default function Dashboard({
                         const data = payload[0].payload;
                         const hasPL = data.tradePL !== 0;
                         return (
-                          <div className="bg-[#121212] border border-[#2D2D2D] p-3 rounded-lg shadow-xl text-xs font-mono space-y-1">
-                            <div className="text-[10px] text-[#A3A3A3] pb-1 border-b border-[#262626]">
+                          <div className="bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 p-3 rounded-lg shadow-xl text-xs font-mono space-y-1">
+                            <div className="text-[10px] text-slate-500 dark:text-zinc-400 pb-1 border-b border-slate-100 dark:border-zinc-800">
                               {data.fullDate || data.date}
                             </div>
                             <div className="flex items-baseline justify-between gap-4">
-                              <span className="text-[#A3A3A3]">Equity:</span>
-                              <span className="font-bold text-white tabular-nums">
+                              <span className="text-slate-500 dark:text-zinc-400">Equity:</span>
+                              <span className="font-bold text-slate-900 dark:text-slate-50 tabular-nums">
                                 {formatCurrency(data.balance, user?.currency)}
                               </span>
                             </div>
                             {hasPL && (
-                              <div className="flex items-baseline justify-between gap-4 pt-1 border-t border-[#262626]">
-                                <span className="text-[#A3A3A3]">{data.pair} ({data.direction}):</span>
-                                <span className="font-bold text-white tabular-nums">
+                              <div className="flex items-baseline justify-between gap-4 pt-1 border-t border-slate-100 dark:border-zinc-800">
+                                <span className="text-slate-500 dark:text-zinc-400">{data.pair} ({data.direction}):</span>
+                                <span className={cn(
+                                  "font-bold tabular-nums",
+                                  data.tradePL < 0 ? "text-red-600 dark:text-red-500" : "text-emerald-600 dark:text-emerald-400"
+                                )}>
                                   {data.tradePL > 0 ? '+' : ''}{formatCurrency(data.tradePL, user?.currency)}
                                 </span>
                               </div>
@@ -607,14 +662,14 @@ export default function Dashboard({
                   />
                   <ReferenceLine 
                     y={startingBalance} 
-                    stroke="#555555" 
+                    stroke={chartAxisStroke} 
                     strokeDasharray="3 3" 
                     strokeWidth={1}
                   />
                   <Area 
                     type="monotone" 
                     dataKey="balance" 
-                    stroke="#FF3333" 
+                    stroke={chartStrokeColor} 
                     strokeWidth={2} 
                     fillOpacity={1} 
                     fill="url(#equityRedGradient)" 
@@ -625,53 +680,53 @@ export default function Dashboard({
           </div>
 
           {/* Right Column: Consistency & Win Rate Matrix (30-Day Calendar) */}
-          <div className="bg-[#1A1A1A] rounded-xl border border-[#2D2D2D] p-5 shadow-xs flex flex-col justify-between relative">
-            <div className="flex items-center justify-between pb-3 border-b border-[#2D2D2D] mb-3">
+          <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-5 shadow-sm flex flex-col justify-between relative">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-zinc-800 mb-3">
               <div className="flex items-center gap-2">
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-white font-mono">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-slate-50 font-mono">
                   Consistency &amp; Win Rate Matrix
                 </h3>
                 {/* Info Tooltip Icon concealing legends */}
                 <div className="relative">
                   <button
                     onClick={() => setShowMatrixLegend(!showMatrixLegend)}
-                    className="p-1 rounded text-[#A3A3A3] hover:text-white hover:bg-[#252525] transition-colors cursor-pointer"
+                    className="p-1 rounded text-slate-400 hover:text-slate-900 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-800 transition-colors cursor-pointer"
                     title="Keterangan Warna Matrix"
                   >
                     <Info size={13} />
                   </button>
                   {showMatrixLegend && (
-                    <div className="absolute left-0 top-6 z-30 w-52 p-2.5 rounded-lg bg-[#121212] border border-[#333333] shadow-xl text-[11px] font-mono space-y-1.5 animate-in fade-in duration-150">
+                    <div className="absolute left-0 top-6 z-30 w-52 p-2.5 rounded-lg bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 shadow-xl text-[11px] font-mono space-y-1.5 animate-in fade-in duration-150">
                       <div className="flex items-center gap-2">
-                        <span className="w-3 h-3 rounded bg-[#FFFFFF]"></span>
-                        <span className="text-white">Profit Day (Win)</span>
+                        <span className="w-3 h-3 rounded bg-slate-900 dark:bg-white border border-slate-300 dark:border-transparent"></span>
+                        <span className="text-slate-900 dark:text-slate-50 font-medium">Profit Day (Win)</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="w-3 h-3 rounded bg-[#FF3333]"></span>
-                        <span className="text-[#FF3333]">Loss Day</span>
+                        <span className="w-3 h-3 rounded bg-red-600 dark:bg-red-500"></span>
+                        <span className="text-red-600 dark:text-red-500 font-medium">Loss Day</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="w-3 h-3 rounded bg-[#2D2D2D]"></span>
-                        <span className="text-[#A3A3A3]">Break Even</span>
+                        <span className="w-3 h-3 rounded bg-slate-200 dark:bg-zinc-700"></span>
+                        <span className="text-slate-600 dark:text-zinc-300 font-medium">Break Even</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <span className="w-3 h-3 rounded bg-[#141414] border border-[#282828]"></span>
-                        <span className="text-[#737373]">No Trades</span>
+                        <span className="w-3 h-3 rounded bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800"></span>
+                        <span className="text-slate-400 dark:text-zinc-500 font-medium">No Trades</span>
                       </div>
                     </div>
                   )}
                 </div>
               </div>
 
-              <div className="text-xs font-mono text-[#A3A3A3]">
+              <div className="text-xs font-mono text-slate-500 dark:text-zinc-400">
                 <span>30-Day Consistency: </span>
-                <strong className="text-white">{consistencyMatrix.consistencyRate}%</strong>
+                <strong className="text-slate-900 dark:text-slate-50 font-bold">{consistencyMatrix.consistencyRate}%</strong>
               </div>
             </div>
 
             {/* 30-Day Grid */}
             <div className="grid grid-cols-6 sm:grid-cols-10 gap-2 my-auto py-2">
-              {consistencyMatrix.days.map((day, idx) => {
+              {consistencyMatrix.days.map((day) => {
                 const isWin = day.status === 'win';
                 const isLoss = day.status === 'loss';
                 const isBE = day.status === 'be';
@@ -682,12 +737,12 @@ export default function Dashboard({
                     className={cn(
                       "aspect-square rounded-md p-1 flex flex-col justify-between text-center transition-all cursor-default relative group",
                       isWin 
-                        ? "bg-[#FFFFFF] text-black font-extrabold shadow-[0_0_8px_rgba(255,255,255,0.35)]" 
+                        ? "bg-slate-900 text-white font-extrabold shadow-sm dark:bg-white dark:text-zinc-950 dark:shadow-[0_0_8px_rgba(255,255,255,0.35)]" 
                         : isLoss 
-                        ? "bg-[#FF3333] text-white font-bold shadow-[0_0_8px_rgba(255,51,51,0.35)]"
+                        ? "bg-red-600 text-white font-bold dark:bg-red-500 dark:shadow-[0_0_8px_rgba(239,68,68,0.35)]"
                         : isBE
-                        ? "bg-[#2D2D2D] text-white"
-                        : "bg-[#141414] border border-[#222222] text-[#444444]"
+                        ? "bg-slate-200 text-slate-800 font-bold dark:bg-zinc-800 dark:text-zinc-200"
+                        : "bg-slate-100 border border-slate-200 text-slate-400 dark:bg-zinc-950 dark:border-zinc-850 dark:text-zinc-600"
                     )}
                   >
                     <span className="text-[9px] font-mono leading-none font-bold">
@@ -698,7 +753,7 @@ export default function Dashboard({
                     </span>
 
                     {/* Day Tooltip */}
-                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 hidden group-hover:block z-20 pointer-events-none whitespace-nowrap bg-[#121212] border border-[#333333] px-2 py-1 rounded text-[10px] font-mono shadow-xl text-white">
+                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 hidden group-hover:block z-20 pointer-events-none whitespace-nowrap bg-white dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 px-2 py-1 rounded text-[10px] font-mono shadow-xl text-slate-900 dark:text-slate-50">
                       <div>{day.displayDate}</div>
                       <div>{day.tradesCount} trades · {day.pnl >= 0 ? '+' : ''}{formatCurrency(day.pnl, user?.currency)}</div>
                     </div>
@@ -708,9 +763,9 @@ export default function Dashboard({
             </div>
 
             {/* Matrix Micro Footer */}
-            <div className="flex items-center justify-between text-[11px] font-mono text-[#A3A3A3] pt-3 border-t border-[#262626] mt-2">
-              <span>Active: <strong className="text-white">{consistencyMatrix.activeDaysCount} Days</strong></span>
-              <span>Profit Days: <strong className="text-white">{consistencyMatrix.winDaysCount} Days</strong></span>
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-zinc-400 pt-3 border-t border-slate-200 dark:border-zinc-800 mt-2">
+              <span>Active: <strong className="text-slate-900 dark:text-slate-50">{consistencyMatrix.activeDaysCount} Days</strong></span>
+              <span>Profit Days: <strong className="text-slate-900 dark:text-slate-50">{consistencyMatrix.winDaysCount} Days</strong></span>
             </div>
           </div>
 
@@ -719,13 +774,13 @@ export default function Dashboard({
         {/* ======================================================== */}
         {/* Section E: Recent Trade Activity (Last 5 Executed Trades) */}
         {/* ======================================================== */}
-        <div className="bg-[#1A1A1A] rounded-xl border border-[#2D2D2D] p-5 shadow-xs">
-          <div className="flex items-center justify-between pb-3 border-b border-[#2D2D2D] mb-4">
+        <div className="bg-white dark:bg-zinc-900 rounded-xl border border-slate-200 dark:border-zinc-800 p-5 shadow-sm">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-zinc-800 mb-4">
             <div>
-              <h3 className="text-xs font-extrabold uppercase tracking-wider text-white font-mono">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-slate-50 font-mono">
                 Recent Trade Activity
               </h3>
-              <p className="text-[11px] text-[#A3A3A3] mt-0.5">
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
                 5 transaksi terakhir yang tercatat
               </p>
             </div>
@@ -733,7 +788,7 @@ export default function Dashboard({
             {onOpenHistory && (
               <button
                 onClick={onOpenHistory}
-                className="text-xs font-mono font-bold text-[#FF3333] hover:underline flex items-center gap-1 cursor-pointer"
+                className="text-xs font-mono font-bold text-red-600 hover:text-red-700 dark:text-red-500 dark:hover:text-red-400 hover:underline flex items-center gap-1 cursor-pointer"
               >
                 <span>View Full History &gt;</span>
               </button>
@@ -741,13 +796,13 @@ export default function Dashboard({
           </div>
 
           {recentTrades.length === 0 ? (
-            <div className="py-8 text-center text-xs text-[#A3A3A3] font-mono">
+            <div className="py-8 text-center text-xs text-slate-500 dark:text-zinc-400 font-mono">
               Belum ada transaksi tercatat. Catat trade melalui Telegram Bot atau gunakan menu + Log New Trade.
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs font-mono tabular-nums">
-                <thead className="bg-[#121212] uppercase text-[#A3A3A3] text-[10px] tracking-wider border-b border-[#2D2D2D]">
+                <thead className="bg-slate-100 text-slate-500 dark:bg-zinc-950 dark:text-zinc-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-zinc-800">
                   <tr>
                     <th className="px-3.5 py-2.5">Date / Time</th>
                     <th className="px-3.5 py-2.5">Pair</th>
@@ -759,71 +814,69 @@ export default function Dashboard({
                     <th className="px-3.5 py-2.5 text-center">Chart</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#262626]">
+                <tbody className="divide-y divide-slate-200 dark:divide-zinc-800">
                   {recentTrades.map(t => {
-                    const isWin = (t.result || '').toLowerCase() === 'win';
-                    const isLoss = (t.result || '').toLowerCase() === 'loss';
+                    const classification = classifyTradeOutcome(t, user?.be_tolerance || 1.0);
+                    const outcomeStyle = getOutcomeBadgeClasses(classification.outcome);
                     const isBuy = (t.direction || '').toLowerCase() === 'buy';
                     const hasImage = Boolean(t.image || t.image_url);
 
                     return (
-                      <tr key={t.id} className="hover:bg-[#202020] transition-colors">
-                        <td className="px-3.5 py-3 text-[#A3A3A3]">
+                      <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors">
+                        <td className="px-3.5 py-3 text-slate-500 dark:text-zinc-400">
                           {safeFormatDate(t.created_at, 'dd MMM, HH:mm')}
                         </td>
-                        <td className="px-3.5 py-3 font-bold text-white">
+                        <td className="px-3.5 py-3 font-bold text-slate-900 dark:text-slate-50">
                           {t.pair || 'XAUUSD'}
                         </td>
                         <td className="px-3.5 py-3">
                           <span className={cn(
                             "text-[10px] font-extrabold uppercase px-2 py-0.5 rounded tracking-wider",
                             isBuy
-                              ? "bg-[#252525] text-white border border-[#3D3D3D]"
-                              : "bg-[#2A1010] text-[#FF3333] border border-[#FF3333]/40"
+                              ? "bg-slate-100 text-slate-900 border border-slate-300 dark:bg-zinc-800 dark:text-white dark:border-zinc-700"
+                              : "bg-rose-50 text-rose-700 border border-rose-200 dark:bg-red-950/60 dark:text-red-400 dark:border-red-500/40"
                           )}>
                             {t.direction}
                           </span>
                         </td>
-                        <td className="px-3.5 py-3 text-white">
+                        <td className="px-3.5 py-3 text-slate-900 dark:text-slate-50 tabular-nums font-medium">
                           {t.position_size ? t.position_size.toFixed(2) : '--'}
                         </td>
-                        <td className="px-3.5 py-3 text-right text-[#A3A3A3]">
+                        <td className="px-3.5 py-3 text-right text-slate-500 dark:text-zinc-400 tabular-nums">
                           {t.pips !== null && t.pips !== undefined && Number(t.pips) !== 0
                             ? `${Number(t.pips) > 0 ? '+' : ''}${Number(t.pips).toFixed(1)}p` 
                             : '-'}
                         </td>
                         <td className={cn(
                           "px-3.5 py-3 text-right font-extrabold tabular-nums",
-                          isLoss ? "text-[#FF3333]" : "text-white"
+                          classification.netPL < 0 
+                            ? "text-red-600 dark:text-red-500" 
+                            : classification.netPL > 0 
+                            ? "text-emerald-600 dark:text-emerald-400" 
+                            : "text-slate-500 dark:text-zinc-400"
                         )}>
-                          {t.realized_pl !== null && t.realized_pl !== undefined 
-                            ? `${t.realized_pl > 0 ? '+' : ''}${formatCurrency(t.realized_pl, user?.currency)}` 
-                            : '-'}
+                          {classification.netPL > 0 ? '+' : ''}{formatCurrency(classification.netPL, user?.currency)}
                         </td>
                         <td className="px-3.5 py-3 text-center">
                           <span className={cn(
-                            "text-[10px] font-bold uppercase px-2 py-0.5 rounded",
-                            isWin 
-                              ? "bg-[#222222] text-white border border-[#444444]" 
-                              : isLoss 
-                              ? "bg-[#2A1010] text-[#FF3333] border border-[#FF3333]/40" 
-                              : "bg-[#262626] text-[#A3A3A3]"
+                            "text-[10px] font-bold uppercase px-2 py-0.5 rounded border inline-block tracking-wider",
+                            outcomeStyle.badge
                           )}>
-                            {t.result || 'Pending'}
+                            {classification.label}
                           </span>
                         </td>
                         <td className="px-3.5 py-3 text-center">
                           {hasImage ? (
                             <button
                               onClick={() => setPreviewImage(t.image || t.image_url || null)}
-                              className="text-[10px] font-mono text-[#FF3333] hover:underline flex items-center gap-1 mx-auto cursor-pointer"
+                              className="text-[10px] font-mono text-red-600 hover:text-red-700 dark:text-red-500 dark:hover:text-red-400 hover:underline flex items-center gap-1 mx-auto cursor-pointer"
                               title="Lihat screenshot chart"
                             >
                               <ExternalLink size={12} />
                               <span>View</span>
                             </button>
                           ) : (
-                            <span className="text-[#555555]">-</span>
+                            <span className="text-slate-300 dark:text-zinc-600">-</span>
                           )}
                         </td>
                       </tr>
@@ -841,19 +894,19 @@ export default function Dashboard({
       {/* Milestone Detail Modal (Triggered by Account Growth Card) */}
       {/* ======================================================== */}
       {showMilestoneModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
-          <div className="bg-[#1A1A1A] border border-[#2D2D2D] rounded-2xl w-full max-w-lg p-6 shadow-2xl relative animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-xs">
+          <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl w-full max-w-lg p-6 shadow-2xl relative animate-in fade-in zoom-in-95 duration-150 text-slate-900 dark:text-slate-50">
             {/* Modal Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-[#2D2D2D]">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-zinc-800">
               <div className="flex items-center gap-2">
-                <Target size={16} className="text-[#FF3333]" />
-                <h3 className="text-sm font-extrabold uppercase tracking-tight text-white font-mono">
+                <Target size={16} className="text-red-600 dark:text-red-500" />
+                <h3 className="text-sm font-extrabold uppercase tracking-tight text-slate-900 dark:text-slate-50 font-mono">
                   Account Growth Milestone Detail
                 </h3>
               </div>
               <button 
                 onClick={() => setShowMilestoneModal(false)}
-                className="text-[#A3A3A3] hover:text-white p-1 rounded hover:bg-[#252525] cursor-pointer"
+                className="text-slate-400 hover:text-slate-900 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-800 p-1 rounded transition-colors cursor-pointer"
               >
                 <X size={16} />
               </button>
@@ -862,51 +915,51 @@ export default function Dashboard({
             {/* Modal Body */}
             <div className="mt-4 space-y-4 font-mono text-xs">
               {/* Progress Summary Card */}
-              <div className="p-4 rounded-xl bg-[#121212] border border-[#262626] space-y-3">
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-3">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-[#A3A3A3]">Phase:</span>
-                  <span className="text-white font-bold">{growthPhase.phaseName}</span>
+                  <span className="text-slate-500 dark:text-zinc-400">Phase:</span>
+                  <span className="text-slate-900 dark:text-slate-50 font-bold">{growthPhase.phaseName}</span>
                 </div>
                 
                 {/* Glowing Progress bar */}
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-[11px]">
-                    <span className="text-[#A3A3A3]">Progress:</span>
-                    <span className="text-[#FF3333] font-bold">{growthPhase.percent}% Reached</span>
+                    <span className="text-slate-500 dark:text-zinc-400">Progress:</span>
+                    <span className="text-red-600 dark:text-red-500 font-bold">{growthPhase.percent}% Reached</span>
                   </div>
-                  <div className="w-full bg-[#202020] h-2.5 rounded-full overflow-hidden">
+                  <div className="w-full bg-slate-200 dark:bg-zinc-800 h-2.5 rounded-full overflow-hidden">
                     <div 
-                      className="bg-[#FF3333] h-full rounded-full transition-all duration-300 shadow-[0_0_12px_rgba(255,51,51,0.6)]"
+                      className="bg-red-600 dark:bg-red-500 h-full rounded-full transition-all duration-300 shadow-[0_0_12px_rgba(220,38,38,0.4)] dark:shadow-[0_0_12px_rgba(239,68,68,0.6)]"
                       style={{ width: `${Math.min(100, Math.max(2, growthPhase.percent))}%` }}
                     ></div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#222222] text-[11px]">
+                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-zinc-800 text-[11px]">
                   <div>
-                    <span className="text-[#A3A3A3]">Starting Balance:</span>
-                    <div className="text-white font-bold">{formatCurrency(startingBalance, user?.currency)}</div>
+                    <span className="text-slate-500 dark:text-zinc-400">Starting Balance:</span>
+                    <div className="text-slate-900 dark:text-slate-50 font-bold">{formatCurrency(startingBalance, user?.currency)}</div>
                   </div>
                   <div>
-                    <span className="text-[#A3A3A3]">Current Equity:</span>
-                    <div className="text-white font-bold">{formatCurrency(currentEquity, user?.currency)}</div>
+                    <span className="text-slate-500 dark:text-zinc-400">Current Equity:</span>
+                    <div className="text-slate-900 dark:text-slate-50 font-bold">{formatCurrency(currentEquity, user?.currency)}</div>
                   </div>
                   <div>
-                    <span className="text-[#A3A3A3]">Target Balance:</span>
-                    <div className="text-[#FF3333] font-bold">{formatCurrency(growthPhase.targetBalance, user?.currency)}</div>
+                    <span className="text-slate-500 dark:text-zinc-400">Target Balance:</span>
+                    <div className="text-red-600 dark:text-red-500 font-bold">{formatCurrency(growthPhase.targetBalance, user?.currency)}</div>
                   </div>
                   <div>
-                    <span className="text-[#A3A3A3]">Remaining Needed:</span>
-                    <div className="text-white font-bold">{formatCurrency(growthPhase.remaining, user?.currency)}</div>
+                    <span className="text-slate-500 dark:text-zinc-400">Remaining Needed:</span>
+                    <div className="text-slate-900 dark:text-slate-50 font-bold">{formatCurrency(growthPhase.remaining, user?.currency)}</div>
                   </div>
                 </div>
               </div>
 
               {/* Edit Target Form */}
-              <form onSubmit={handleSaveTarget} className="p-4 rounded-xl bg-[#121212] border border-[#262626] space-y-3">
+              <form onSubmit={handleSaveTarget} className="p-4 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-white">Ubah Target Balance Akun</span>
-                  <span className="text-[10px] text-[#A3A3A3]">Tersinkron ke Telegram &amp; Dashboard</span>
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-50">Ubah Target Balance Akun</span>
+                  <span className="text-[10px] text-slate-500 dark:text-zinc-400">Tersinkron ke Telegram &amp; Dashboard</span>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -918,12 +971,12 @@ export default function Dashboard({
                     value={editingTargetValue}
                     onChange={(e) => setEditingTargetValue(e.target.value)}
                     placeholder="Contoh: 15000"
-                    className="flex-1 px-3 py-2 rounded-lg bg-[#1A1A1A] border border-[#333333] text-white text-sm font-bold focus:border-[#FF3333] focus:outline-none"
+                    className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-slate-50 text-sm font-bold focus:border-red-600 dark:focus:border-red-500 focus:outline-hidden"
                   />
                   <button
                     type="submit"
                     disabled={isSavingTarget}
-                    className="px-4 py-2 rounded-lg bg-[#FF3333] hover:bg-[#E62E2E] text-white text-xs font-bold cursor-pointer transition-colors shrink-0 disabled:opacity-50"
+                    className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 dark:bg-red-500 dark:hover:bg-red-600 text-white text-xs font-bold cursor-pointer transition-colors shrink-0 disabled:opacity-50 shadow-sm"
                   >
                     {isSavingTarget ? 'Menyimpan...' : 'Simpan'}
                   </button>
@@ -931,7 +984,7 @@ export default function Dashboard({
 
                 {/* Quick Presets */}
                 <div className="flex items-center gap-1.5 flex-wrap pt-1 text-[10px]">
-                  <span className="text-[#737373]">Quick presets:</span>
+                  <span className="text-slate-400 dark:text-zinc-500">Quick presets:</span>
                   {[1.1, 1.2, 1.5, 2.0].map(multiplier => {
                     const presetVal = Math.round(startingBalance * multiplier);
                     return (
@@ -939,7 +992,7 @@ export default function Dashboard({
                         type="button"
                         key={multiplier}
                         onClick={() => setEditingTargetValue(String(presetVal))}
-                        className="px-2 py-0.5 rounded bg-[#1A1A1A] hover:bg-[#252525] border border-[#333333] text-[#A3A3A3] hover:text-white cursor-pointer"
+                        className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 hover:text-slate-900 dark:bg-zinc-800 dark:hover:bg-zinc-750 dark:border-zinc-700 dark:text-zinc-300 dark:hover:text-white cursor-pointer transition-colors"
                       >
                         +{Math.round((multiplier - 1) * 100)}% ({formatCurrency(presetVal, user?.currency)})
                       </button>
@@ -957,13 +1010,13 @@ export default function Dashboard({
       {/* ======================================================== */}
       {previewImage && (
         <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
           onClick={() => setPreviewImage(null)}
         >
-          <div className="relative max-w-4xl max-h-[90vh] bg-[#1A1A1A] p-2 rounded-xl border border-[#333333] shadow-2xl">
+          <div className="relative max-w-4xl max-h-[90vh] bg-white dark:bg-zinc-900 p-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 shadow-2xl">
             <button
               onClick={() => setPreviewImage(null)}
-              className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-[#FF3333] text-white flex items-center justify-center cursor-pointer shadow-lg hover:bg-[#E62E2E]"
+              className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-red-600 dark:bg-red-500 text-white flex items-center justify-center cursor-pointer shadow-lg hover:bg-red-700 dark:hover:bg-red-600 transition-colors"
             >
               <X size={16} />
             </button>

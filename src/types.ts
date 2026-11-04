@@ -1,3 +1,5 @@
+export type TradeOutcome = 'Pending' | 'Win' | 'Loss' | 'Breakeven' | 'BE+' | 'BE' | 'BE-';
+
 export type Trade = {
   id: number;
   user_id: number;
@@ -13,8 +15,11 @@ export type Trade = {
   nominal_risk: number;
   notes: string;
   realized_pl: number | null;
+  commission?: number | null;
+  swap?: number | null;
+  fee?: number | null;
   pips?: number | null;
-  result: 'Pending' | 'Win' | 'Loss' | 'Breakeven';
+  result: TradeOutcome;
   image: string | null;
   image_url?: string | null;
   image_before?: string | null;
@@ -48,6 +53,8 @@ export type User = {
   default_risk?: number;
   target_balance?: number | null;
   api_key?: string | null;
+  be_tolerance?: number | null;
+  theme_preference?: 'dark' | 'light' | 'system' | null;
   created_at: string;
 };
 
@@ -65,3 +72,104 @@ export type Transaction = {
   amount: number;
   created_at: string;
 };
+
+// ==========================================
+// BACKTEST JOURNAL INTERFACES
+// ==========================================
+
+export type HypotheticalOutcome = 
+  | 'Hypothetical Win'
+  | 'Hypothetical Loss'
+  | 'Hypothetical BE'
+  | 'Missed Opportunity'
+  | 'Invalid Setup'
+  | 'Not Evaluated';
+
+export type SetupValidity = 'Valid' | 'Invalid' | 'Sub-optimal';
+
+export type BacktestStage = 
+  | 'Market Overview'
+  | 'Key Level Identification'
+  | 'Entry Setup'
+  | 'Hypothetical Entry'
+  | 'Price Movement After Setup'
+  | 'Final Evaluation'
+  | 'General Chart';
+
+export interface BacktestAttachment {
+  id?: number;
+  session_id?: number;
+  user_id?: number;
+  image_data: string; // base64 or TradingView snapshot url
+  stage?: BacktestStage | string;
+  description?: string;
+  sort_order?: number;
+  created_at?: string;
+}
+
+export interface BacktestSetup {
+  id?: number;
+  session_id?: number;
+  user_id?: number;
+  setup_title?: string;
+  strategy?: string;
+  setup_type?: string;
+  direction: 'BUY' | 'SELL' | 'Buy' | 'Sell';
+  entry_price?: number | null;
+  sl_price?: number | null;
+  tp_price?: number | null;
+  stop_loss?: number | null;
+  take_profit?: number | null;
+  risk_reward?: number | null;
+  risk_reward_ratio?: number | null;
+  outcome?: HypotheticalOutcome | string;
+  hypothetical_outcome?: HypotheticalOutcome;
+  setup_validity?: SetupValidity;
+  notes?: string;
+  sort_order?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface BacktestSession {
+  id: number;
+  user_id: number;
+  session_name: string;
+  backtest_date: string;
+  instrument: string;
+  timeframe: string;
+  trading_session: string;
+  strategy: string;
+  market_bias: 'Bullish' | 'Bearish' | 'Ranging' | string;
+  setup_type?: string;
+  market_context?: string;
+  strategy_eval?: string;
+  mistakes_notes?: string;
+  notes?: string;
+  created_at: string;
+  updated_at: string;
+  attachments?: BacktestAttachment[];
+  setups?: BacktestSetup[];
+  // Aggregate stats computed for list views
+  total_setups?: number;
+  win_count?: number;
+  loss_count?: number;
+  be_count?: number;
+  missed_count?: number;
+  invalid_count?: number;
+  attachments_count?: number;
+}
+
+export interface BacktestStats {
+  total_sessions: number;
+  total_setups: number;
+  hypo_wins: number;
+  hypo_losses: number;
+  hypo_bes: number;
+  missed_opportunities: number;
+  invalid_setups: number;
+  not_evaluated: number;
+  win_rate: number;
+  avg_rr: number;
+}
+

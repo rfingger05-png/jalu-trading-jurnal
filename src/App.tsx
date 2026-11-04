@@ -14,11 +14,13 @@ import PublicProfile from './components/PublicProfile';
 import BankingModal from './components/BankingModal';
 import EconomicCalendarModal from './components/EconomicCalendarModal';
 import TradeGallery from './components/TradeGallery';
+import BacktestJournal from './components/BacktestJournal';
 import { 
   Menu, 
   X, 
   Moon, 
   Sun, 
+  Monitor,
   Wallet, 
   BarChart2, 
   PlusCircle, 
@@ -32,9 +34,11 @@ import {
   Newspaper,
   Images,
   Activity,
-  Send
+  Send,
+  BookOpen
 } from 'lucide-react';
 import { formatCurrency, authFetch, setAuthToken } from './utils';
+import { ThemeMode, initTheme, applyTheme, getStoredTheme } from './lib/theme';
 
 export default function App() {
   const [isPublicRoute, setIsPublicRoute] = useState(false);
@@ -57,30 +61,42 @@ export default function App() {
   const [userLoading, setUserLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
 
-  // Core navigation routes housed strictly via Hamburger Menu:
-  // 'dashboard' | 'history' | 'analytics' | 'news' | 'settings' | 'log' | 'gallery' | 'calculators' | 'propfirm' | 'admin'
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'history' | 'analytics' | 'news' | 'settings' | 'log' | 'gallery' | 'calculators' | 'propfirm' | 'admin'>('dashboard');
+  // Core navigation routes:
+  // 'dashboard' | 'history' | 'backtest' | 'analytics' | 'news' | 'settings' | 'log' | 'gallery' | 'calculators' | 'propfirm' | 'admin'
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'history' | 'backtest' | 'analytics' | 'news' | 'settings' | 'log' | 'gallery' | 'calculators' | 'propfirm' | 'admin'>('dashboard');
   const [menuOpen, setMenuOpen] = useState(false);
   const [showBankingModal, setShowBankingModal] = useState(false);
   const [showNewsModal, setShowNewsModal] = useState(false);
 
   const tradesWithImagesCount = trades.filter(t => Boolean(t.image || t.image_url)).length;
 
-  // Dark Mode is the primary default
-  const [darkMode, setDarkMode] = useState(() => {
-    const saved = localStorage.getItem('darkMode');
-    return saved === null ? true : saved === 'true';
+  // 3-state Theme Mode: 'dark' | 'light' | 'system'
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    return getStoredTheme();
   });
 
   useEffect(() => {
-    if (darkMode) {
-      document.documentElement.classList.add('dark');
-      localStorage.setItem('darkMode', 'true');
-    } else {
-      document.documentElement.classList.remove('dark');
-      localStorage.setItem('darkMode', 'false');
+    initTheme(themeMode);
+  }, [themeMode]);
+
+  useEffect(() => {
+    if (user?.theme_preference && ['dark', 'light', 'system'].includes(user.theme_preference)) {
+      setThemeMode(user.theme_preference as ThemeMode);
     }
-  }, [darkMode]);
+  }, [user?.theme_preference]);
+
+  const cycleTheme = () => {
+    const nextTheme: ThemeMode = themeMode === 'dark' ? 'light' : themeMode === 'light' ? 'system' : 'dark';
+    setThemeMode(nextTheme);
+    applyTheme(nextTheme);
+    if (user) {
+      authFetch('/api/user/theme', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme_preference: nextTheme })
+      }).catch(() => {});
+    }
+  };
 
   const [telegramBotInfo, setTelegramBotInfo] = useState<{ authenticated: boolean; username: string | null } | null>(null);
 
@@ -212,34 +228,35 @@ export default function App() {
   }
 
   return (
-    <div className="bg-[#0D0D0D] min-h-screen flex flex-col font-sans text-white">
+    <div className="bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-slate-50 min-h-screen flex flex-col font-sans transition-colors duration-150">
       
-      {/* Global Navigation Header — Strict Red-Black-White, JK JURNALKU Branding */}
-      <header className="h-14 shrink-0 border-b border-[#262626] bg-[#000000]/95 backdrop-blur-md sticky top-0 z-40 px-4 sm:px-6 flex items-center justify-between gap-4">
+      {/* Global Navigation Header — Dual-mode Red-Slate/Zinc, JK JURNALKU Branding */}
+      <header className="h-14 shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md sticky top-0 z-40 px-4 sm:px-6 flex items-center justify-between gap-4">
         
-        {/* Left: Official Branding "JK JURNALKU" (ikon kotak gelap dengan huruf putih "J" dan merah "K", berdampingan dengan teks "JURNAL" putih dan "KU" merah) */}
+        {/* Left: Official Branding "JK JURNALKU" */}
         <div 
           className="flex items-center gap-2.5 cursor-pointer select-none group" 
           onClick={() => setActiveTab('dashboard')}
         >
-          <div className="w-8 h-8 rounded-lg bg-[#141414] border border-[#262626] text-white flex items-center justify-center font-mono font-black text-xs tracking-tighter shadow-inner group-hover:border-[#FF3333] transition-colors">
-            <span className="text-white">J</span><span className="text-[#FF3333]">K</span>
+          <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex items-center justify-center font-mono font-black text-xs tracking-tighter shadow-inner group-hover:border-red-600 dark:group-hover:border-red-500 transition-colors">
+            <span className="text-slate-900 dark:text-slate-50">J</span><span className="text-red-600 dark:text-red-500">K</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="text-base font-black tracking-tight font-mono">
-              <span className="text-white">JURNAL</span><span className="text-[#FF3333]">KU</span>
+              <span className="text-slate-900 dark:text-slate-50">JURNAL</span><span className="text-red-600 dark:text-red-500">KU</span>
             </span>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141414] text-[#A3A3A3] border border-[#262626] font-semibold">
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-900 text-slate-600 dark:text-zinc-400 border border-slate-200 dark:border-zinc-800 font-semibold">
               XAUUSD
             </span>
           </div>
         </div>
 
-        {/* Desktop Quick Nav Tabs (Direct 6 Modules Access) */}
+        {/* Desktop Quick Nav Tabs (Direct Access to Core Modules) */}
         <nav className="hidden lg:flex items-center gap-1 font-mono text-xs">
           {[
             { id: 'dashboard', label: 'Dashboard' },
             { id: 'history', label: 'History' },
+            { id: 'backtest', label: 'Backtest Journal' },
             { id: 'gallery', label: 'Gallery Chart' },
             { id: 'calculators', label: 'Lot & MM' },
             { id: 'news', label: 'News (Gold)' },
@@ -250,8 +267,8 @@ export default function App() {
               onClick={() => setActiveTab(item.id as any)}
               className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
                 activeTab === item.id
-                  ? 'bg-[#FF3333] text-white shadow-xs'
-                  : 'text-[#A3A3A3] hover:text-white hover:bg-[#141414]'
+                  ? 'bg-red-600 dark:bg-red-500 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-slate-50 hover:bg-slate-100 dark:hover:bg-zinc-900'
               }`}
             >
               {item.label}
@@ -259,16 +276,16 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Right: Quick Equity Pill, Theme Toggle, and Hamburger Menu Icon */}
+        {/* Right: Quick Equity Pill, 3-state Theme Toggle, and Hamburger Menu Icon */}
         <div className="flex items-center gap-2.5 text-xs shrink-0">
           
           {/* Telegram Indicator (if connected) */}
           {telegramBotInfo?.authenticated && (
             <div 
-              className="hidden md:flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono text-[#A3A3A3] border border-[#262626] rounded-md bg-[#141414]"
+              className="hidden md:flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono text-slate-600 dark:text-zinc-400 border border-slate-200 dark:border-zinc-800 rounded-md bg-white dark:bg-zinc-900"
               title="Telegram Bot Aktif"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-[#FFFFFF] animate-pulse"></span>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
               <span>@{telegramBotInfo.username}</span>
             </div>
           )}
@@ -276,34 +293,41 @@ export default function App() {
           {/* Quick Equity Pill / Banking Trigger */}
           <button
             onClick={() => setShowBankingModal(true)}
-            className="px-3 py-1.5 rounded-md border border-[#262626] bg-[#141414] hover:border-[#3D3D3D] transition-colors flex items-center gap-2 text-white cursor-pointer"
+            className="px-3 py-1.5 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-slate-300 dark:hover:border-zinc-700 transition-colors flex items-center gap-2 text-slate-900 dark:text-slate-50 cursor-pointer shadow-xs"
             title="Kelola Saldo & Transaksi"
           >
-            <Wallet size={13} className="text-[#A3A3A3]" />
+            <Wallet size={13} className="text-slate-500 dark:text-zinc-400" />
             <div className="flex items-baseline gap-1.5 font-mono">
-              <span className="text-[10px] text-[#A3A3A3] uppercase tracking-wider font-semibold">Equity</span>
-              <span className="font-extrabold tabular-nums text-white">
+              <span className="text-[10px] text-slate-500 dark:text-zinc-400 uppercase tracking-wider font-semibold">Equity</span>
+              <span className="font-extrabold tabular-nums text-slate-900 dark:text-slate-50">
                 {formatCurrency(currentEquity, user.currency)}
               </span>
             </div>
           </button>
 
-          {/* Theme Toggle */}
+          {/* 3-State Theme Toggle (Dark -> Light -> System) */}
           <button
-            onClick={() => setDarkMode(!darkMode)}
-            className="p-2 text-[#A3A3A3] hover:text-white rounded-md border border-[#262626] bg-[#141414] hover:border-[#3D3D3D] transition-colors cursor-pointer"
-            title="Toggle Dark / Light Mode"
+            onClick={cycleTheme}
+            className="p-2 text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-slate-50 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-slate-300 dark:hover:border-zinc-700 transition-colors cursor-pointer flex items-center justify-center gap-1"
+            title={`Tema: ${themeMode === 'light' ? 'Light Mode (Klik untuk System)' : themeMode === 'system' ? 'System Default (Klik untuk Dark)' : 'Dark Mode (Klik untuk Light)'}`}
+            aria-label="Toggle Theme"
           >
-            {darkMode ? <Sun size={14} className="text-amber-400" /> : <Moon size={14} className="text-sky-400" />}
+            {themeMode === 'light' ? (
+              <Sun size={14} className="text-amber-500" />
+            ) : themeMode === 'system' ? (
+              <Monitor size={14} className="text-purple-500" />
+            ) : (
+              <Moon size={14} className="text-sky-400" />
+            )}
           </button>
 
-          {/* Hamburger Menu Trigger (3-line icon) */}
+          {/* Hamburger Menu Trigger */}
           <button
             onClick={() => setMenuOpen(!menuOpen)}
             className={`p-2 rounded-md border transition-colors cursor-pointer flex items-center justify-center ${
               menuOpen 
-                ? 'border-[#FF3333] bg-[#FF3333] text-white' 
-                : 'border-[#262626] bg-[#141414] text-white hover:border-[#FF3333]'
+                ? 'border-red-600 bg-red-600 dark:border-red-500 dark:bg-red-500 text-white' 
+                : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-900 dark:text-slate-50 hover:border-red-600 dark:hover:border-red-500'
             }`}
             title="Menu Navigasi"
             aria-label="Open Navigation"
@@ -319,49 +343,49 @@ export default function App() {
         <div className="fixed inset-0 z-50 flex">
           {/* Backdrop */}
           <div 
-            className="fixed inset-0 bg-black/85 backdrop-blur-xs transition-opacity" 
+            className="fixed inset-0 bg-black/60 dark:bg-black/85 backdrop-blur-xs transition-opacity" 
             onClick={() => setMenuOpen(false)}
           ></div>
 
           {/* Drawer Sidebar */}
-          <div className="relative ml-auto w-80 bg-[#121212] h-full shadow-2xl p-6 flex flex-col z-50 border-l border-[#262626] animate-in slide-in-from-right duration-200">
+          <div className="relative ml-auto w-80 bg-white dark:bg-zinc-900 text-slate-900 dark:text-slate-50 h-full shadow-2xl p-6 flex flex-col z-50 border-l border-slate-200 dark:border-zinc-800 animate-in slide-in-from-right duration-200">
             
             {/* Drawer Header with Official Logo */}
-            <div className="flex items-center justify-between pb-4 border-b border-[#262626]">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-zinc-800">
               <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-[#141414] border border-[#262626] text-white flex items-center justify-center font-mono font-black text-xs">
-                  <span className="text-white">J</span><span className="text-[#FF3333]">K</span>
+                <div className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-slate-50 flex items-center justify-center font-mono font-black text-xs">
+                  <span>J</span><span className="text-red-600 dark:text-red-500">K</span>
                 </div>
                 <span className="font-black text-sm font-mono tracking-tight">
-                  <span className="text-white">JURNAL</span><span className="text-[#FF3333]">KU</span>
+                  <span className="text-slate-900 dark:text-slate-50">JURNAL</span><span className="text-red-600 dark:text-red-500">KU</span>
                 </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141414] text-[#A3A3A3] border border-[#262626]">
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 border border-slate-200 dark:border-zinc-800">
                   XAUUSD
                 </span>
               </div>
               <button 
                 onClick={() => setMenuOpen(false)} 
-                className="text-[#A3A3A3] hover:text-white p-1 rounded hover:bg-[#141414] cursor-pointer"
+                className="text-slate-400 hover:text-slate-900 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-800 p-1 rounded cursor-pointer transition-colors"
               >
                 <X size={18} />
               </button>
             </div>
 
             {/* Account Quick Card */}
-            <div className="mt-4 p-3 rounded-lg bg-[#141414] border border-[#262626] flex items-center justify-between font-mono text-xs">
+            <div className="mt-4 p-3 rounded-lg bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 flex items-center justify-between font-mono text-xs">
               <div className="flex flex-col">
-                <span className="text-[10px] text-[#A3A3A3] uppercase">Akun Trader</span>
-                <span className="font-bold text-white">@{user.username}</span>
+                <span className="text-[10px] text-slate-500 dark:text-zinc-400 uppercase">Akun Trader</span>
+                <span className="font-bold text-slate-900 dark:text-slate-50">@{user.username}</span>
               </div>
               <div className="flex flex-col text-right">
-                <span className="text-[10px] text-[#A3A3A3] uppercase">Mata Uang</span>
-                <span className="font-bold text-white">{user.currency}</span>
+                <span className="text-[10px] text-slate-500 dark:text-zinc-400 uppercase">Mata Uang</span>
+                <span className="font-bold text-slate-900 dark:text-slate-50">{user.currency}</span>
               </div>
             </div>
 
             {/* Core 6 Modules Navigation */}
             <div className="flex flex-col gap-1.5 py-4 text-xs font-mono overflow-y-auto">
-              <span className="text-[10px] uppercase font-bold tracking-wider text-[#737373] px-2 mb-1">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 dark:text-zinc-500 px-2 mb-1">
                 6 Modul Aplikasi
               </span>
 
@@ -370,8 +394,8 @@ export default function App() {
                 onClick={() => { setActiveTab('dashboard'); setMenuOpen(false); }}
                 className={`p-2.5 rounded-lg text-left flex items-center gap-3 cursor-pointer transition-colors ${
                   activeTab === 'dashboard' 
-                    ? 'bg-[#FF3333] text-white font-bold' 
-                    : 'text-[#A3A3A3] hover:text-white hover:bg-[#141414]'
+                    ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' 
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
                 }`}
               >
                 <BarChart2 size={16} />
@@ -383,12 +407,25 @@ export default function App() {
                 onClick={() => { setActiveTab('history'); setMenuOpen(false); }}
                 className={`p-2.5 rounded-lg text-left flex items-center gap-3 cursor-pointer transition-colors ${
                   activeTab === 'history' 
-                    ? 'bg-[#FF3333] text-white font-bold' 
-                    : 'text-[#A3A3A3] hover:text-white hover:bg-[#141414]'
+                    ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' 
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
                 }`}
               >
                 <HistoryIcon size={16} />
                 <span>Modul B: Trade History (Closed)</span>
+              </button>
+
+              {/* Modul: Backtest Journal (Manual Chart Review) */}
+              <button
+                onClick={() => { setActiveTab('backtest'); setMenuOpen(false); }}
+                className={`p-2.5 rounded-lg text-left flex items-center gap-3 cursor-pointer transition-colors ${
+                  activeTab === 'backtest' 
+                    ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' 
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <BookOpen size={16} />
+                <span>Backtest Journal (Chart Test)</span>
               </button>
 
               {/* Modul C: Gallery Chart (Before & After Grid) */}
@@ -396,8 +433,8 @@ export default function App() {
                 onClick={() => { setActiveTab('gallery'); setMenuOpen(false); }}
                 className={`p-2.5 rounded-lg text-left flex items-center justify-between cursor-pointer transition-colors ${
                   activeTab === 'gallery' 
-                    ? 'bg-[#FF3333] text-white font-bold' 
-                    : 'text-[#A3A3A3] hover:text-white hover:bg-[#141414]'
+                    ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' 
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
                 }`}
               >
                 <div className="flex items-center gap-3">
@@ -405,7 +442,7 @@ export default function App() {
                   <span>Modul C: Gallery Chart (B/A)</span>
                 </div>
                 {tradesWithImagesCount > 0 && (
-                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-[#000000] text-white font-bold border border-[#262626]">
+                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-slate-100 dark:bg-zinc-950 text-slate-900 dark:text-slate-50 font-bold border border-slate-200 dark:border-zinc-800">
                     {tradesWithImagesCount}
                   </span>
                 )}
@@ -416,8 +453,8 @@ export default function App() {
                 onClick={() => { setActiveTab('calculators'); setMenuOpen(false); }}
                 className={`p-2.5 rounded-lg text-left flex items-center gap-3 cursor-pointer transition-colors ${
                   activeTab === 'calculators' 
-                    ? 'bg-[#FF3333] text-white font-bold' 
-                    : 'text-[#A3A3A3] hover:text-white hover:bg-[#141414]'
+                    ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' 
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
                 }`}
               >
                 <Calculator size={16} />
@@ -429,15 +466,15 @@ export default function App() {
                 onClick={() => { setActiveTab('news'); setMenuOpen(false); }}
                 className={`p-2.5 rounded-lg text-left flex items-center justify-between cursor-pointer transition-colors ${
                   activeTab === 'news' 
-                    ? 'bg-[#FF3333] text-white font-bold' 
-                    : 'text-[#A3A3A3] hover:text-white hover:bg-[#141414]'
+                    ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' 
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
                 }`}
               >
                 <div className="flex items-center gap-3">
                   <Newspaper size={16} />
                   <span>Modul E: Economic News (Gold)</span>
                 </div>
-                <span className="w-2 h-2 rounded-full bg-[#FF3333] animate-pulse"></span>
+                <span className="w-2 h-2 rounded-full bg-red-600 dark:bg-red-500 animate-pulse"></span>
               </button>
 
               {/* Modul F: Analytics / Weekly Review */}
@@ -445,8 +482,8 @@ export default function App() {
                 onClick={() => { setActiveTab('analytics'); setMenuOpen(false); }}
                 className={`p-2.5 rounded-lg text-left flex items-center gap-3 cursor-pointer transition-colors ${
                   activeTab === 'analytics' 
-                    ? 'bg-[#FF3333] text-white font-bold' 
-                    : 'text-[#A3A3A3] hover:text-white hover:bg-[#141414]'
+                    ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' 
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
                 }`}
               >
                 <Activity size={16} />
@@ -455,8 +492,8 @@ export default function App() {
             </div>
 
             {/* Utility Actions Section */}
-            <div className="flex flex-col gap-1.5 pt-3 border-t border-[#262626] text-xs font-mono">
-              <span className="text-[10px] uppercase font-bold tracking-wider text-[#737373] px-2 mb-1">
+            <div className="flex flex-col gap-1.5 pt-3 border-t border-slate-200 dark:border-zinc-800 text-xs font-mono">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 dark:text-zinc-500 px-2 mb-1">
                 Aksi & Pengaturan
               </span>
 
@@ -464,7 +501,7 @@ export default function App() {
               <button
                 onClick={() => { setActiveTab('log'); setMenuOpen(false); }}
                 className={`p-2 rounded-lg text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
-                  activeTab === 'log' ? 'bg-[#FF3333] text-white font-bold' : 'text-[#A3A3A3] hover:text-white'
+                  activeTab === 'log' ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
                 }`}
               >
                 <PlusCircle size={15} />
@@ -474,7 +511,7 @@ export default function App() {
               {/* Banking / Saldo */}
               <button
                 onClick={() => { setShowBankingModal(true); setMenuOpen(false); }}
-                className="p-2 rounded-lg text-left flex items-center gap-2.5 text-[#A3A3A3] hover:text-white cursor-pointer"
+                className="p-2 rounded-lg text-left flex items-center gap-2.5 text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors"
               >
                 <Wallet size={15} />
                 <span>Deposit / Withdraw Saldo</span>
@@ -484,7 +521,7 @@ export default function App() {
               <button
                 onClick={() => { setActiveTab('settings'); setMenuOpen(false); }}
                 className={`p-2 rounded-lg text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
-                  activeTab === 'settings' ? 'bg-[#FF3333] text-white font-bold' : 'text-[#A3A3A3] hover:text-white'
+                  activeTab === 'settings' ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
                 }`}
               >
                 <SettingsIcon size={15} />
@@ -496,7 +533,7 @@ export default function App() {
                 <button
                   onClick={() => { setActiveTab('propfirm'); setMenuOpen(false); }}
                   className={`p-2 rounded-lg text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
-                    activeTab === 'propfirm' ? 'bg-[#FF3333] text-white font-bold' : 'text-[#A3A3A3] hover:text-white'
+                    activeTab === 'propfirm' ? 'bg-red-600 dark:bg-red-500 text-white font-bold shadow-xs' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800'
                   }`}
                 >
                   <Shield size={15} />
@@ -508,7 +545,7 @@ export default function App() {
               {user.role === 'admin' && (
                 <button
                   onClick={() => { setActiveTab('admin'); setMenuOpen(false); }}
-                  className="p-2 rounded-lg text-left flex items-center gap-2.5 text-[#FF3333] font-semibold cursor-pointer"
+                  className="p-2 rounded-lg text-left flex items-center gap-2.5 text-red-600 dark:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 font-semibold cursor-pointer transition-colors"
                 >
                   <UserIcon size={15} />
                   <span>Admin Panel</span>
@@ -517,14 +554,14 @@ export default function App() {
             </div>
 
             {/* Drawer Footer */}
-            <div className="mt-auto pt-4 border-t border-[#2D2D2D] flex items-center justify-between font-mono text-xs">
-              <div className="flex items-center gap-1.5 text-[#A3A3A3]">
-                <Send size={12} className="text-sky-400" />
+            <div className="mt-auto pt-4 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-between font-mono text-xs">
+              <div className="flex items-center gap-1.5 text-slate-500 dark:text-zinc-400">
+                <Send size={12} className="text-sky-500 dark:text-sky-400" />
                 <span className="text-[11px]">{telegramBotInfo?.authenticated ? `@${telegramBotInfo.username}` : 'Bot Standby'}</span>
               </div>
               <button 
                 onClick={handleLogout} 
-                className="text-xs text-[#FF3333] hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                className="text-xs text-red-600 dark:text-red-500 hover:underline font-bold flex items-center gap-1 cursor-pointer"
               >
                 <LogOut size={13} />
                 <span>Logout</span>
@@ -567,6 +604,11 @@ export default function App() {
               />
             )}
 
+            {/* Route: Backtest Journal (Chart & Strategy Testing) */}
+            {activeTab === 'backtest' && (
+              <BacktestJournal user={user} />
+            )}
+
             {/* Route 3: Analytics & Weekly Review */}
             {activeTab === 'analytics' && (
               <AnalyticsView
@@ -602,8 +644,8 @@ export default function App() {
 
             {/* Utility View: Log Trade */}
             {activeTab === 'log' && (
-              <div className="flex-1 flex justify-center p-4 sm:p-8 overflow-y-auto bg-[#0D0D0D]">
-                <div className="w-full max-w-2xl bg-[#1A1A1A] border border-[#2D2D2D] p-6 sm:p-8 rounded-xl shadow-xs">
+              <div className="flex-1 flex justify-center p-4 sm:p-8 overflow-y-auto bg-slate-50 dark:bg-zinc-950">
+                <div className="w-full max-w-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-6 sm:p-8 rounded-xl shadow-xs">
                   <TradeForm 
                     onTradeAdded={handleTradeAdded} 
                     currentEquity={currentEquity} 
