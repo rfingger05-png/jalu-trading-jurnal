@@ -340,49 +340,103 @@ async function initDb() {
         timeframe TEXT NOT NULL,
         trading_session TEXT DEFAULT 'New York',
         strategy_name TEXT DEFAULT 'Breakout Retest',
+        strategy TEXT DEFAULT 'Breakout Retest',
         market_bias TEXT DEFAULT 'Bullish',
         setup_type TEXT DEFAULT 'Trend Continuation',
         market_context TEXT,
         detailed_evaluation TEXT,
+        strategy_eval TEXT,
         mistakes_learning TEXT,
+        mistakes_notes TEXT,
         initial_notes TEXT,
+        notes TEXT,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY(user_id) REFERENCES users(id)
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `);
+
+    // Safe column migrations for backtest_sessions
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN strategy_name TEXT DEFAULT 'Breakout Retest'"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN strategy TEXT DEFAULT 'Breakout Retest'"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN market_bias TEXT DEFAULT 'Bullish'"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN setup_type TEXT DEFAULT 'Trend Continuation'"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN market_context TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN detailed_evaluation TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN strategy_eval TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN mistakes_learning TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN mistakes_notes TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN initial_notes TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_sessions ADD COLUMN notes TEXT"); } catch (e) {}
 
     await db.execute(`
       CREATE TABLE IF NOT EXISTS backtest_attachments (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id INTEGER NOT NULL,
+        user_id INTEGER DEFAULT 1,
         stage TEXT NOT NULL DEFAULT 'Entry Setup',
         image_url TEXT NOT NULL,
+        image_data TEXT,
         caption TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY(session_id) REFERENCES backtest_sessions(id) ON DELETE CASCADE
+        description TEXT,
+        sort_order INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `);
+
+    // Safe column migrations for backtest_attachments
+    try { await db.execute("ALTER TABLE backtest_attachments ADD COLUMN user_id INTEGER DEFAULT 1"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_attachments ADD COLUMN image_url TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_attachments ADD COLUMN image_data TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_attachments ADD COLUMN caption TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_attachments ADD COLUMN description TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_attachments ADD COLUMN sort_order INTEGER DEFAULT 0"); } catch (e) {}
 
     await db.execute(`
       CREATE TABLE IF NOT EXISTS backtest_setups (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id INTEGER NOT NULL,
+        user_id INTEGER DEFAULT 1,
         setup_title TEXT,
+        strategy TEXT,
+        setup_type TEXT,
         direction TEXT NOT NULL DEFAULT 'Buy',
         entry_price REAL,
         sl_price REAL,
+        stop_loss REAL,
         tp_price REAL,
+        take_profit REAL,
         risk_reward_ratio REAL,
+        risk_reward REAL,
         validity TEXT DEFAULT 'Valid',
+        setup_validity TEXT DEFAULT 'Valid Setup',
         outcome TEXT NOT NULL DEFAULT 'Hypothetical Win',
+        hypothetical_outcome TEXT DEFAULT 'Hypothetical Win',
         hypothetical_pl REAL DEFAULT 0,
         hypothetical_pips REAL DEFAULT 0,
         notes TEXT,
+        sort_order INTEGER DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY(session_id) REFERENCES backtest_sessions(id) ON DELETE CASCADE
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )
     `);
+
+    // Safe column migrations for backtest_setups
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN user_id INTEGER DEFAULT 1"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN setup_title TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN strategy TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN setup_type TEXT"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN sl_price REAL"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN stop_loss REAL"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN tp_price REAL"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN take_profit REAL"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN risk_reward_ratio REAL"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN risk_reward REAL"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN validity TEXT DEFAULT 'Valid'"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN setup_validity TEXT DEFAULT 'Valid Setup'"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN outcome TEXT DEFAULT 'Hypothetical Win'"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN hypothetical_outcome TEXT DEFAULT 'Hypothetical Win'"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN hypothetical_pl REAL DEFAULT 0"); } catch (e) {}
+    try { await db.execute("ALTER TABLE backtest_setups ADD COLUMN hypothetical_pips REAL DEFAULT 0"); } catch (e) {}
 
     await db.execute(`
       CREATE TABLE IF NOT EXISTS user_characters (
@@ -1963,6 +2017,19 @@ app.get("/api/backtests/:id", authMiddleware, async (req: any, res) => {
   }
 });
 
+const parseSafeNum = (val: any, fallback: number | null = null): number | null => {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'string') {
+    if (val.includes(':')) {
+      const parts = val.split(':');
+      val = parts[parts.length - 1];
+    }
+    val = val.replace(/[^0-9.-]/g, '');
+  }
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+};
+
 // Create new Backtest Session
 app.post("/api/backtests", authMiddleware, async (req: any, res) => {
   try {
@@ -1987,61 +2054,99 @@ app.post("/api/backtests", authMiddleware, async (req: any, res) => {
       return res.status(400).json({ error: "Session name and instrument are required" });
     }
 
+    const strat = (strategy_name || 'Breakout Retest').trim();
+    const evalNotes = detailed_evaluation ? detailed_evaluation.trim() : null;
+    const mistNotes = mistakes_learning ? mistakes_learning.trim() : null;
+    const initNotes = initial_notes ? initial_notes.trim() : null;
+
     const ins = await db.execute({
       sql: `INSERT INTO backtest_sessions (
-        user_id, session_name, backtest_date, instrument, timeframe, trading_session, strategy_name, market_bias, setup_type, market_context, detailed_evaluation, mistakes_learning, initial_notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        user_id, session_name, backtest_date, instrument, timeframe, trading_session, strategy_name, strategy, market_bias, setup_type, market_context, detailed_evaluation, strategy_eval, mistakes_learning, mistakes_notes, initial_notes, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       args: [
         req.user.id,
-        session_name,
+        session_name.trim(),
         backtest_date || new Date().toISOString().split('T')[0],
-        instrument,
+        instrument.trim().toUpperCase(),
         timeframe || 'M15',
         trading_session || 'New York',
-        strategy_name || 'Breakout Retest',
+        strat,
+        strat,
         market_bias || 'Bullish',
         setup_type || 'Trend Continuation',
-        market_context || null,
-        detailed_evaluation || null,
-        mistakes_learning || null,
-        initial_notes || null
+        market_context ? market_context.trim() : null,
+        evalNotes,
+        evalNotes,
+        mistNotes,
+        mistNotes,
+        initNotes,
+        initNotes
       ]
     });
 
-    const sessionId = ins.rows[0]?.id || Number(ins.lastInsertRowid);
+    let sessionId = ins.rows[0]?.id ? Number(ins.rows[0]?.id) : Number(ins.lastInsertRowid);
+    if (!sessionId || isNaN(sessionId)) {
+      const fb = await db.execute({
+        sql: "SELECT id FROM backtest_sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+        args: [req.user.id]
+      });
+      sessionId = Number(fb.rows[0]?.id);
+    }
 
     // Save attachments
     if (Array.isArray(attachments)) {
-      for (const att of attachments) {
-        if (att && att.image_url) {
+      for (let i = 0; i < attachments.length; i++) {
+        const att = attachments[i];
+        const imgUrl = att?.image_url || att?.image_data;
+        if (imgUrl) {
+          const cap = att.caption || att.description || null;
           await db.execute({
-            sql: "INSERT INTO backtest_attachments (session_id, stage, image_url, caption) VALUES (?, ?, ?, ?)",
-            args: [sessionId, att.stage || 'Entry Setup', att.image_url, att.caption || null]
+            sql: "INSERT INTO backtest_attachments (session_id, user_id, stage, image_url, image_data, caption, description, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            args: [sessionId, req.user.id || 1, att.stage || 'Entry Setup', imgUrl, imgUrl, cap, cap, i]
           });
         }
       }
     }
 
-    // Save setups
+    // Save setups with safe finite number parsing (prevents NaN from crashing Libsql)
     if (Array.isArray(setups)) {
-      for (const st of setups) {
+      for (let i = 0; i < setups.length; i++) {
+        const st = setups[i];
+        const entryPrice = parseSafeNum(st.entry_price);
+        const slPrice = parseSafeNum(st.sl_price || st.stop_loss);
+        const tpPrice = parseSafeNum(st.tp_price || st.take_profit);
+        const rrRatio = parseSafeNum(st.risk_reward_ratio || st.risk_reward);
+        const hypoPL = parseSafeNum(st.hypothetical_pl, 0);
+        const hypoPips = parseSafeNum(st.hypothetical_pips, 0);
+        const outc = st.outcome || st.hypothetical_outcome || 'Hypothetical Win';
+        const val = st.validity || st.setup_validity || 'Valid';
+
         await db.execute({
           sql: `INSERT INTO backtest_setups (
-            session_id, setup_title, direction, entry_price, sl_price, tp_price, risk_reward_ratio, validity, outcome, hypothetical_pl, hypothetical_pips, notes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            session_id, user_id, setup_title, strategy, setup_type, direction, entry_price, sl_price, stop_loss, tp_price, take_profit, risk_reward_ratio, risk_reward, validity, setup_validity, outcome, hypothetical_outcome, hypothetical_pl, hypothetical_pips, notes, sort_order
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             sessionId,
-            st.setup_title || 'Setup 1',
+            req.user.id || 1,
+            st.setup_title || `Setup ${i + 1}`,
+            strat,
+            setup_type || 'Trend Continuation',
             st.direction || 'Buy',
-            st.entry_price !== undefined && st.entry_price !== null && st.entry_price !== '' ? Number(st.entry_price) : null,
-            st.sl_price !== undefined && st.sl_price !== null && st.sl_price !== '' ? Number(st.sl_price) : null,
-            st.tp_price !== undefined && st.tp_price !== null && st.tp_price !== '' ? Number(st.tp_price) : null,
-            st.risk_reward_ratio !== undefined && st.risk_reward_ratio !== null && st.risk_reward_ratio !== '' ? Number(st.risk_reward_ratio) : null,
-            st.validity || 'Valid',
-            st.outcome || 'Hypothetical Win',
-            st.hypothetical_pl !== undefined && st.hypothetical_pl !== null && st.hypothetical_pl !== '' ? Number(st.hypothetical_pl) : 0,
-            st.hypothetical_pips !== undefined && st.hypothetical_pips !== null && st.hypothetical_pips !== '' ? Number(st.hypothetical_pips) : 0,
-            st.notes || null
+            entryPrice,
+            slPrice,
+            slPrice,
+            tpPrice,
+            tpPrice,
+            rrRatio,
+            rrRatio,
+            val,
+            val,
+            outc,
+            outc,
+            hypoPL,
+            hypoPips,
+            st.notes || null,
+            i
           ]
         });
       }
@@ -2050,7 +2155,7 @@ app.post("/api/backtests", authMiddleware, async (req: any, res) => {
     res.status(201).json({ success: true, id: sessionId });
   } catch (e: any) {
     console.error("Create backtest error:", e);
-    res.status(500).json({ error: "Failed to create backtest session" });
+    res.status(500).json({ error: e?.message || "Failed to create backtest session" });
   }
 });
 
@@ -2081,6 +2186,11 @@ app.put("/api/backtests/:id", authMiddleware, async (req: any, res) => {
     });
     if (check.rows.length === 0) return res.status(404).json({ error: "Session not found" });
 
+    const strat = (strategy_name || 'Breakout Retest').trim();
+    const evalNotes = detailed_evaluation ? detailed_evaluation.trim() : null;
+    const mistNotes = mistakes_learning ? mistakes_learning.trim() : null;
+    const initNotes = initial_notes ? initial_notes.trim() : null;
+
     await db.execute({
       sql: `UPDATE backtest_sessions SET
         session_name = ?,
@@ -2089,27 +2199,35 @@ app.put("/api/backtests/:id", authMiddleware, async (req: any, res) => {
         timeframe = ?,
         trading_session = ?,
         strategy_name = ?,
+        strategy = ?,
         market_bias = ?,
         setup_type = ?,
         market_context = ?,
         detailed_evaluation = ?,
+        strategy_eval = ?,
         mistakes_learning = ?,
+        mistakes_notes = ?,
         initial_notes = ?,
+        notes = ?,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND user_id = ?`,
       args: [
-        session_name,
+        session_name.trim(),
         backtest_date,
-        instrument,
+        instrument.trim().toUpperCase(),
         timeframe,
         trading_session,
-        strategy_name,
+        strat,
+        strat,
         market_bias,
         setup_type,
-        market_context,
-        detailed_evaluation,
-        mistakes_learning,
-        initial_notes,
+        market_context ? market_context.trim() : null,
+        evalNotes,
+        evalNotes,
+        mistNotes,
+        mistNotes,
+        initNotes,
+        initNotes,
         id,
         req.user.id
       ]
@@ -2117,11 +2235,14 @@ app.put("/api/backtests/:id", authMiddleware, async (req: any, res) => {
 
     if (attachments !== undefined && Array.isArray(attachments)) {
       await db.execute({ sql: "DELETE FROM backtest_attachments WHERE session_id = ?", args: [id] });
-      for (const att of attachments) {
-        if (att && att.image_url) {
+      for (let i = 0; i < attachments.length; i++) {
+        const att = attachments[i];
+        const imgUrl = att?.image_url || att?.image_data;
+        if (imgUrl) {
+          const cap = att.caption || att.description || null;
           await db.execute({
-            sql: "INSERT INTO backtest_attachments (session_id, stage, image_url, caption) VALUES (?, ?, ?, ?)",
-            args: [id, att.stage || 'Entry Setup', att.image_url, att.caption || null]
+            sql: "INSERT INTO backtest_attachments (session_id, user_id, stage, image_url, image_data, caption, description, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            args: [id, req.user.id || 1, att.stage || 'Entry Setup', imgUrl, imgUrl, cap, cap, i]
           });
         }
       }
@@ -2129,24 +2250,43 @@ app.put("/api/backtests/:id", authMiddleware, async (req: any, res) => {
 
     if (setups !== undefined && Array.isArray(setups)) {
       await db.execute({ sql: "DELETE FROM backtest_setups WHERE session_id = ?", args: [id] });
-      for (const st of setups) {
+      for (let i = 0; i < setups.length; i++) {
+        const st = setups[i];
+        const entryPrice = parseSafeNum(st.entry_price);
+        const slPrice = parseSafeNum(st.sl_price || st.stop_loss);
+        const tpPrice = parseSafeNum(st.tp_price || st.take_profit);
+        const rrRatio = parseSafeNum(st.risk_reward_ratio || st.risk_reward);
+        const hypoPL = parseSafeNum(st.hypothetical_pl, 0);
+        const hypoPips = parseSafeNum(st.hypothetical_pips, 0);
+        const rawOutcome = st.outcome || st.hypothetical_outcome || 'Hypothetical Win';
+        const rawValidity = st.validity || st.setup_validity || 'Valid';
+
         await db.execute({
           sql: `INSERT INTO backtest_setups (
-            session_id, setup_title, direction, entry_price, sl_price, tp_price, risk_reward_ratio, validity, outcome, hypothetical_pl, hypothetical_pips, notes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            session_id, user_id, setup_title, strategy, setup_type, direction, entry_price, sl_price, stop_loss, tp_price, take_profit, risk_reward_ratio, risk_reward, validity, setup_validity, outcome, hypothetical_outcome, hypothetical_pl, hypothetical_pips, notes, sort_order
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             id,
-            st.setup_title || 'Setup',
+            req.user.id || 1,
+            st.setup_title || `Setup ${i + 1}`,
+            strat,
+            setup_type || 'Trend Continuation',
             st.direction || 'Buy',
-            st.entry_price !== undefined && st.entry_price !== null && st.entry_price !== '' ? Number(st.entry_price) : null,
-            st.sl_price !== undefined && st.sl_price !== null && st.sl_price !== '' ? Number(st.sl_price) : null,
-            st.tp_price !== undefined && st.tp_price !== null && st.tp_price !== '' ? Number(st.tp_price) : null,
-            st.risk_reward_ratio !== undefined && st.risk_reward_ratio !== null && st.risk_reward_ratio !== '' ? Number(st.risk_reward_ratio) : null,
-            st.validity || 'Valid',
-            st.outcome || 'Hypothetical Win',
-            st.hypothetical_pl !== undefined && st.hypothetical_pl !== null && st.hypothetical_pl !== '' ? Number(st.hypothetical_pl) : 0,
-            st.hypothetical_pips !== undefined && st.hypothetical_pips !== null && st.hypothetical_pips !== '' ? Number(st.hypothetical_pips) : 0,
-            st.notes || null
+            entryPrice,
+            slPrice,
+            slPrice,
+            tpPrice,
+            tpPrice,
+            rrRatio,
+            rrRatio,
+            rawValidity,
+            rawValidity,
+            rawOutcome,
+            rawOutcome,
+            hypoPL,
+            hypoPips,
+            st.notes || null,
+            i
           ]
         });
       }
@@ -2155,7 +2295,7 @@ app.put("/api/backtests/:id", authMiddleware, async (req: any, res) => {
     res.json({ success: true });
   } catch (e: any) {
     console.error("Update backtest error:", e);
-    res.status(500).json({ error: "Failed to update backtest session" });
+    res.status(500).json({ error: e?.message || "Failed to update backtest session" });
   }
 });
 
@@ -2171,7 +2311,7 @@ app.delete("/api/backtests/:id", authMiddleware, async (req: any, res) => {
     });
     res.json({ success: true });
   } catch (e: any) {
-    res.status(500).json({ error: "Failed to delete backtest session" });
+    res.status(500).json({ error: e?.message || "Failed to delete backtest session" });
   }
 });
 
@@ -2186,10 +2326,15 @@ app.post("/api/backtests/:id/duplicate", authMiddleware, async (req: any, res) =
     if (sRes.rows.length === 0) return res.status(404).json({ error: "Session not found" });
     const s = sRes.rows[0] as any;
 
+    const strat = s.strategy_name || s.strategy || 'Breakout Retest';
+    const evalNotes = s.detailed_evaluation || s.strategy_eval || null;
+    const mistNotes = s.mistakes_learning || s.mistakes_notes || null;
+    const initNotes = s.initial_notes || s.notes || null;
+
     const ins = await db.execute({
       sql: `INSERT INTO backtest_sessions (
-        user_id, session_name, backtest_date, instrument, timeframe, trading_session, strategy_name, market_bias, setup_type, market_context, detailed_evaluation, mistakes_learning, initial_notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        user_id, session_name, backtest_date, instrument, timeframe, trading_session, strategy_name, strategy, market_bias, setup_type, market_context, detailed_evaluation, strategy_eval, mistakes_learning, mistakes_notes, initial_notes, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       args: [
         req.user.id,
         `${s.session_name} (Copy)`,
@@ -2197,44 +2342,74 @@ app.post("/api/backtests/:id/duplicate", authMiddleware, async (req: any, res) =
         s.instrument,
         s.timeframe,
         s.trading_session,
-        s.strategy_name,
+        strat,
+        strat,
         s.market_bias,
         s.setup_type,
         s.market_context,
-        s.detailed_evaluation,
-        s.mistakes_learning,
-        s.initial_notes
+        evalNotes,
+        evalNotes,
+        mistNotes,
+        mistNotes,
+        initNotes,
+        initNotes
       ]
     });
-    const newSessionId = ins.rows[0]?.id || Number(ins.lastInsertRowid);
+    let newSessionId = ins.rows[0]?.id ? Number(ins.rows[0]?.id) : Number(ins.lastInsertRowid);
+    if (!newSessionId || isNaN(newSessionId)) {
+      const fb = await db.execute({
+        sql: "SELECT id FROM backtest_sessions WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+        args: [req.user.id]
+      });
+      newSessionId = Number(fb.rows[0]?.id);
+    }
 
     const atts = await db.execute({ sql: "SELECT * FROM backtest_attachments WHERE session_id = ?", args: [id] });
-    for (const a of atts.rows as any[]) {
+    for (let i = 0; i < atts.rows.length; i++) {
+      const a = atts.rows[i] as any;
+      const img = a.image_url || a.image_data;
+      const cap = a.caption || a.description || null;
       await db.execute({
-        sql: "INSERT INTO backtest_attachments (session_id, stage, image_url, caption) VALUES (?, ?, ?, ?)",
-        args: [newSessionId, a.stage, a.image_url, a.caption]
+        sql: "INSERT INTO backtest_attachments (session_id, user_id, stage, image_url, image_data, caption, description, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        args: [newSessionId, req.user.id || 1, a.stage || 'Entry Setup', img, img, cap, cap, i]
       });
     }
 
     const setups = await db.execute({ sql: "SELECT * FROM backtest_setups WHERE session_id = ?", args: [id] });
-    for (const st of setups.rows as any[]) {
+    for (let i = 0; i < setups.rows.length; i++) {
+      const st = setups.rows[i] as any;
+      const sl = parseSafeNum(st.sl_price || st.stop_loss);
+      const tp = parseSafeNum(st.tp_price || st.take_profit);
+      const rr = parseSafeNum(st.risk_reward_ratio || st.risk_reward);
+      const val = st.validity || st.setup_validity || 'Valid';
+      const outc = st.outcome || st.hypothetical_outcome || 'Hypothetical Win';
+
       await db.execute({
         sql: `INSERT INTO backtest_setups (
-          session_id, setup_title, direction, entry_price, sl_price, tp_price, risk_reward_ratio, validity, outcome, hypothetical_pl, hypothetical_pips, notes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          session_id, user_id, setup_title, strategy, setup_type, direction, entry_price, sl_price, stop_loss, tp_price, take_profit, risk_reward_ratio, risk_reward, validity, setup_validity, outcome, hypothetical_outcome, hypothetical_pl, hypothetical_pips, notes, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           newSessionId,
-          st.setup_title,
+          req.user.id || 1,
+          st.setup_title || `Setup ${i + 1}`,
+          strat,
+          s.setup_type || 'Trend Continuation',
           st.direction,
-          st.entry_price,
-          st.sl_price,
-          st.tp_price,
-          st.risk_reward_ratio,
-          st.validity,
-          st.outcome,
-          st.hypothetical_pl,
-          st.hypothetical_pips,
-          st.notes
+          parseSafeNum(st.entry_price),
+          sl,
+          sl,
+          tp,
+          tp,
+          rr,
+          rr,
+          val,
+          val,
+          outc,
+          outc,
+          parseSafeNum(st.hypothetical_pl, 0),
+          parseSafeNum(st.hypothetical_pips, 0),
+          st.notes || null,
+          i
         ]
       });
     }
@@ -2242,7 +2417,7 @@ app.post("/api/backtests/:id/duplicate", authMiddleware, async (req: any, res) =
     res.json({ success: true, id: newSessionId });
   } catch (e: any) {
     console.error("Duplicate backtest error:", e);
-    res.status(500).json({ error: "Failed to duplicate backtest session" });
+    res.status(500).json({ error: e?.message || "Failed to duplicate backtest session" });
   }
 });
 

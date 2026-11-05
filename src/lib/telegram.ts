@@ -364,7 +364,7 @@ export interface ParsedTradeLine {
   sl: number;
   tp: number;
   pnl: number;
-  result: 'WIN' | 'LOSS' | 'BE' | 'Pending';
+  result: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | 'Pending';
   notes: string;
 }
 
@@ -387,7 +387,7 @@ export function parseBulkTradeLine(line: string): ParsedTradeLine | null {
   let sl = 0;
   let tp = 0;
   let pnl = 0;
-  let result: 'WIN' | 'LOSS' | 'BE' | 'Pending' = 'WIN';
+  let result: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | 'Pending' = 'WIN';
   let explicitResult = false;
   let explicitLot = false;
   const notesArr: string[] = [];
@@ -2985,6 +2985,267 @@ export function initTelegramBot(db: any) {
   bot.command('stats', (ctx) => getStatsByTimeframe(ctx, 'all'));
   bot.action('cmd_today', (ctx) => getStatsByTimeframe(ctx, 'today'));
   bot.action('cmd_weekly', (ctx) => getStatsByTimeframe(ctx, 'weekly'));
+
+  // ========================================================
+  // COMMAND: /rekap /daily - Rekapitulasi Lengkap Hari Ini (5 Outcomes)
+  // ========================================================
+  const handleRekap = async (ctx: any) => {
+    try {
+      const telegramId = ctx.from?.id?.toString();
+      const user = await getActiveUser(telegramId, ctx.from?.username);
+      if (!user) return sendUnlinkedPrompt(ctx);
+
+      const isNano = user.currency === 'NANO';
+      const isCent = user.currency === 'USC' || isNano;
+      const sym = isCent ? '¢' : (user.currency === 'IDR' ? 'Rp ' : '$');
+
+      const s = await getUserEquityData(user.id, user);
+
+      // Fetch today's closed trades
+      const tradesRes = await db.execute({
+        sql: "SELECT id, pair, direction, setup_name, entry_price, sl, tp, position_size, result, realized_pl, pips, created_at, exit_time FROM trades WHERE user_id = ? AND result != 'Pending' ORDER BY created_at DESC",
+        args: [user.id]
+      });
+
+      const now = new Date();
+      const todayWibStr = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Jakarta" })).toISOString().split('T')[0];
+      const todayUtcStr = now.toISOString().split('T')[0];
+
+      const todayTrades = tradesRes.rows.filter((t: any) => {
+        let d = t.created_at || '';
+        if (!d.includes('Z')) d += 'Z';
+        try {
+          const dt = new Date(d);
+          const dtWibStr = new Date(dt.toLocaleString("en-US", { timeZone: "Asia/Jakarta" })).toISOString().split('T')[0];
+          const dtUtcStr = dt.toISOString().split('T')[0];
+          return dtWibStr === todayWibStr || dtUtcStr === todayUtcStr;
+        } catch { return false; }
+      });
+
+      let wins = 0;
+      let bePlus = 0;
+      let be = 0;
+      let beMinus = 0;
+      let losses = 0;
+      let totalPL = 0;
+      let totalPips = 0;
+
+      todayTrades.forEach((t: any) => {
+        const pl = Number(t.realized_pl) || 0;
+        totalPL += pl;
+        const res = (t.result || '').toUpperCase();
+        if (res === 'WIN') wins++;
+        else if (res === 'BE+') bePlus++;
+        else if (res === 'BE') be++;
+        else if (res === 'BE-') beMinus++;
+        else if (res === 'LOSS') losses++;
+        else if (pl > 0) wins++;
+        else if (pl < 0) losses++;
+        else be++;
+
+        const isWin = res === 'WIN';
+        const pips = (t.pips !== null && t.pips !== undefined && !isNaN(Number(t.pips)))
+          ? Number(t.pips)
+          : calculatePips(t.pair || 'XAUUSD', t.entry_price || 0, t.tp || 0, pl, t.position_size || 0.1, isWin, isNano);
+        totalPips += pips;
+      });
+
+      const totalCount = todayTrades.length;
+      const decisiveTrades = wins + losses;
+      const strictWinRate = decisiveTrades > 0 ? ((wins / decisiveTrades) * 100).toFixed(1) : '0.0';
+      const grossWinRate = totalCount > 0 ? ((wins / totalCount) * 100).toFixed(1) : '0.0';
+      const signPL = totalPL >= 0 ? '+' : '';
+      const signPips = totalPips >= 0 ? '+' : '';
+
+      let listStr = '';
+      if (todayTrades.length > 0) {
+        listStr = '\n<b>📋 DAFTAR TRADE HARI INI:</b>\n';
+        todayTrades.slice(0, 10).forEach((t: any, idx: number) => {
+          const res = (t.result || 'WIN').toUpperCase();
+          let icon = '🏆';
+          if (res === 'BE+') icon = '⚖️';
+          else if (res === 'BE') icon = '⚖️';
+          else if (res === 'BE-') icon = '⚖️';
+          else if (res === 'LOSS') icon = '❌';
+
+          const pl = Number(t.realized_pl) || 0;
+          const plSign = pl >= 0 ? '+' : '';
+          const lot = Number(t.position_size) || 0.01;
+          const pair = t.pair || 'XAUUSD';
+          const dir = t.direction || 'BUY';
+          const pips = t.pips ? `${Number(t.pips) >= 0 ? '+' : ''}${t.pips}p` : '';
+          listStr += `${idx + 1}. ${icon} <b>${dir} ${pair}</b> (${lot} lot) : <code>${plSign}${sym}${pl.toFixed(2)}</code> ${pips} [${res}]\n`;
+        });
+        if (todayTrades.length > 10) {
+          listStr += `<i>... dan ${todayTrades.length - 10} trade lainnya.</i>\n`;
+        }
+      } else {
+        listStr = '\n<i>Belum ada trade yang dicatat/ditutup hari ini.</i>\n';
+      }
+
+      const msg = `📑 <b>REKAPITULASI TRADING HARI INI</b>\n` +
+                  `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                  `👤 <b>Trader:</b> <code>${user.username}</code> | 📅 <b>Tanggal:</b> <code>${todayWibStr}</code>\n` +
+                  `💰 <b>Current Equity:</b> <b>${sym}${s.currentEquity.toLocaleString('en-US', { minimumFractionDigits: 2 })}</b>\n\n` +
+                  `🎯 <b>HASIL & KLASIFIKASI OUTCOME:</b>\n` +
+                  `• Total Trades: <b>${totalCount}</b> posisi\n` +
+                  `• 🏆 WIN: <b>${wins}</b>\n` +
+                  `• ⚖️ BE+: <b>${bePlus}</b>\n` +
+                  `• ⚖️ BE: <b>${be}</b>\n` +
+                  `• ⚖️ BE-: <b>${beMinus}</b>\n` +
+                  `• ❌ LOSS: <b>${losses}</b>\n\n` +
+                  `📊 <b>PERFORMA & AKUMULASI:</b>\n` +
+                  `• Win Rate (Strict W/(W+L)): <b>${strictWinRate}%</b>\n` +
+                  `• Win Rate (Total): <b>${grossWinRate}%</b>\n` +
+                  `• Net Realized P/L: <b>${signPL}${sym}${totalPL.toLocaleString('en-US', { minimumFractionDigits: 2 })}</b>\n` +
+                  `• Akumulasi Pips: <b>${signPips}${totalPips} Pips</b>\n` +
+                  listStr +
+                  `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                  `<i>💡 Input cepat: <code>/sell XAUUSD 0.83 +60</code> atau <code>/closed</code></i>`;
+
+      const buttons = [
+        [Markup.button.callback('📝 Catat Trade Baru', 'cmd_start_journal'), Markup.button.callback('⚡ Quick Trade', 'cmd_bulk_prompt')],
+        [Markup.button.callback('💰 Cek Saldo', 'cmd_saldo'), Markup.button.callback('📊 Detail Analytics', 'cmd_set_analytic_daily')],
+        [Markup.button.url('🌐 Buka Web Dashboard', 'https://jalu-trading-jurnal.vercel.app/'), Markup.button.callback('📱 Menu Utama', 'cmd_menu')]
+      ];
+
+      await sendOrEdit(ctx, msg, false, buttons);
+    } catch (e) {
+      console.error("handleRekap error:", e);
+      await ctx.reply('Terjadi kesalahan saat memuat rekapitulasi.');
+    }
+  };
+
+  // ========================================================
+  // COMMAND: /gold /xau - Helper & Sesi Pasar Emas (XAUUSD)
+  // ========================================================
+  const handleGold = async (ctx: any) => {
+    try {
+      const telegramId = ctx.from?.id?.toString();
+      const user = await getActiveUser(telegramId, ctx.from?.username);
+      const isNano = user?.currency === 'NANO';
+      const isCent = user?.currency === 'USC' || isNano;
+      const sym = isCent ? '¢' : (user?.currency === 'IDR' ? 'Rp ' : '$');
+
+      // Current WIB time
+      const now = new Date();
+      const wibHours = (now.getUTCHours() + 7) % 24;
+      const wibMinutes = now.getUTCMinutes();
+      const timeStr = `${String(wibHours).padStart(2, '0')}:${String(wibMinutes).padStart(2, '0')} WIB`;
+
+      let activeSession = '🌏 Sydney / Tokyo (Asia)';
+      if (wibHours >= 14 && wibHours < 19) {
+        activeSession = '🇬🇧 London Session (Volatilitas Sedang-Tinggi)';
+      } else if (wibHours >= 19 && wibHours < 23) {
+        activeSession = '🇺🇸 New York Overlap (Volatilitas Puncak & News USD)';
+      } else if (wibHours >= 23 || wibHours < 4) {
+        activeSession = '🇺🇸 Late New York Session';
+      }
+
+      const msg = `🪙 <b>XAUUSD (GOLD) TRADING HUB</b>\n` +
+                  `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                  `🕒 <b>Waktu Saat Ini:</b> <code>${timeStr}</code>\n` +
+                  `🌐 <b>Sesi Aktif:</b> <b>${activeSession}</b>\n\n` +
+                  `📐 <b>ATURAN & RUMUS PIP EMAS:</b>\n` +
+                  `• <b>1 Pip Emas</b> = Selisih harga $0.10 (cth: 2650.00 ➔ 2650.10)\n` +
+                  `• <b>10 Pips (1 Point)</b> = Selisih $1.00 (cth: 2650.00 ➔ 2651.00)\n` +
+                  `• <b>Nilai per 10 Pips (${sym}):</b>\n` +
+                  `  - 0.01 Lot = ${sym}${isCent ? '100 USC' : '1.00 USD'}\n` +
+                  `  - 0.10 Lot = ${sym}${isCent ? '1,000 USC' : '10.00 USD'}\n` +
+                  `  - 0.83 Lot = ${sym}${isCent ? '8,300 USC' : '83.00 USD'}\n` +
+                  `  - 1.00 Lot = ${sym}${isCent ? '10,000 USC' : '100.00 USD'}\n\n` +
+                  `⚡ <b>COMMAND CEPAT XAUUSD (Copy & Kirim):</b>\n` +
+                  `• <code>/sell XAUUSD 0.83 +60</code> (Hasil: WIN)\n` +
+                  `• <code>/sell XAUUSD 0.83 +5 BE+</code> (Hasil: BE+)\n` +
+                  `• <code>/sell XAUUSD 0.83 0 BE</code> (Hasil: BE)\n` +
+                  `• <code>/sell XAUUSD 0.83 -5 BE-</code> (Hasil: BE-)\n` +
+                  `• <code>/sell XAUUSD 0.83 -30</code> (Hasil: LOSS)\n` +
+                  `• <code>/buy XAUUSD 0.05 RUNNING entry=2650 sl=2645 tp=2665</code>\n` +
+                  `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                  `<i>Gunakan tombol di bawah untuk melihat news USD hari ini atau cek posisi running:</i>`;
+
+      const buttons = [
+        [Markup.button.callback('📰 Kalender Berita (/news)', 'news_xauusd'), Markup.button.callback('⏳ Posisi Running', 'cmd_running')],
+        [Markup.button.callback('📊 Rekap Hari Ini', 'cmd_rekap'), Markup.button.callback('📱 Menu Utama', 'cmd_menu')]
+      ];
+
+      await sendOrEdit(ctx, msg, false, buttons);
+    } catch (e) {
+      console.error("handleGold error:", e);
+      await ctx.reply('Terjadi kesalahan saat memuat info Gold.');
+    }
+  };
+
+  // ========================================================
+  // COMMAND: /be /breakeven - Helper Manajemen BE Posisi Terbuka
+  // ========================================================
+  const handleBe = async (ctx: any) => {
+    try {
+      const telegramId = ctx.from?.id?.toString();
+      const user = await getActiveUser(telegramId, ctx.from?.username);
+      if (!user) return sendUnlinkedPrompt(ctx);
+
+      const tolerance = Number(user.be_tolerance) || 1.0;
+      const isCent = user.currency === 'USC' || user.currency === 'NANO';
+      const sym = isCent ? '¢' : (user.currency === 'IDR' ? 'Rp ' : '$');
+
+      // Check open / running positions
+      const openTradesRes = await db.execute({
+        sql: "SELECT * FROM trades WHERE user_id = ? AND result = 'Pending' ORDER BY created_at DESC",
+        args: [user.id]
+      });
+
+      const openTrades = openTradesRes.rows;
+
+      let msg = `⚖️ <b>MANAJEMEN BREAK EVEN (BE)</b>\n` +
+                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                `🎯 <b>Toleransi BE Akun Anda:</b> ±${sym}${tolerance.toFixed(2)}\n\n` +
+                `📌 <b>Klasifikasi Status Break Even:</b>\n` +
+                `• <b>BE+</b> : Profit tipis di bawah toleransi (+${sym}0.01 s/d +${sym}${tolerance.toFixed(2)})\n` +
+                `• <b>BE</b>  : Impas murni ($0.00 / 0 pip)\n` +
+                `• <b>BE-</b> : Slippage/komisi tipis (-${sym}0.01 s/d -${sym}${tolerance.toFixed(2)})\n\n`;
+
+      const buttons: any[] = [];
+
+      if (openTrades.length > 0) {
+        msg += `<b>⏳ Posisi Running Saat Ini (${openTrades.length} Trade):</b>\n`;
+        openTrades.forEach((t: any) => {
+          msg += `<b>#${t.id}</b>: ${t.direction} ${t.pair} (${t.position_size} lot) @ ${t.entry_price || '-'}\n`;
+          buttons.push([
+            Markup.button.callback(`⚡ Tutup #${t.id} ${t.pair} (${t.direction})`, `cls_start_${t.id}`)
+          ]);
+        });
+        msg += `\n<i>Klik tombol di bawah untuk langsung menutup posisi running ke status BE yang diinginkan!</i>`;
+      } else {
+        msg += `<i>Saat ini tidak ada trade yang berstatus 'Pending' / Running.</i>\n\n` +
+               `<b>Cara Catat Langsung via Telegram:</b>\n` +
+               `• <code>/sell XAUUSD 0.83 +5 BE+</code>\n` +
+               `• <code>/sell XAUUSD 0.83 0 BE</code>\n` +
+               `• <code>/sell XAUUSD 0.83 -5 BE-</code>\n` +
+               `• Atau saat close posisi: <code>/closed</code>`;
+      }
+
+      buttons.push([
+        Markup.button.callback('⏳ Cek Running Trades', 'cmd_running'),
+        Markup.button.callback('📑 Rekap Hari Ini', 'cmd_rekap')
+      ]);
+      buttons.push([Markup.button.callback('📱 Menu Utama', 'cmd_menu')]);
+
+      await sendOrEdit(ctx, msg, false, buttons);
+    } catch (e) {
+      console.error("handleBe error:", e);
+      await ctx.reply('Terjadi kesalahan saat memuat manajemen BE.');
+    }
+  };
+
+  bot.command(['rekap', 'daily', 'rekapitulasi'], (ctx) => handleRekap(ctx));
+  bot.action('cmd_rekap', (ctx) => handleRekap(ctx));
+
+  bot.command(['gold', 'xau', 'emas'], (ctx) => handleGold(ctx));
+  bot.action('cmd_gold', (ctx) => handleGold(ctx));
+
+  bot.command(['be', 'breakeven'], (ctx) => handleBe(ctx));
+  bot.action('cmd_be', (ctx) => handleBe(ctx));
 
   // ========================================================
   // COMMAND: /analytic /analytics - Tampilan Analytics & Dropdown Sync

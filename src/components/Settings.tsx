@@ -51,6 +51,15 @@ export default function Settings({ user, onUserUpdate, onLocalUpdate, onLogout }
   const [testApiResult, setTestApiResult] = useState<any | null>(null);
   const [testApiError, setTestApiError] = useState<string | null>(null);
   const [activeCodeTab, setActiveCodeTab] = useState<'fetch' | 'curl'>('fetch');
+  const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
+
+  const handleCopyCommand = (cmd: string) => {
+    navigator.clipboard.writeText(cmd);
+    setCopiedCommand(cmd);
+    setTimeout(() => {
+      setCopiedCommand((curr) => (curr === cmd ? null : curr));
+    }, 2000);
+  };
 
   // 3-way Theme (Dark, Light, System)
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
@@ -491,14 +500,80 @@ export default function Settings({ user, onUserUpdate, onLocalUpdate, onLogout }
             </button>
           </form>
 
-          {/* Quick command reference */}
-          <div className="bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl p-3.5 text-xs font-mono space-y-2">
-            <span className="font-bold text-slate-900 dark:text-slate-100 block">Perintah Cepat Telegram Bot:</span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-600 dark:text-zinc-400">
-              <div><code>/quick XAUUSD BUY 0.10 +150 WIN</code></div>
-              <div><code>/saldo (Cek balance &amp; equity)</code></div>
-              <div><code>/buy XAUUSD 0.05 +80</code></div>
-              <div><code>/today (Rekap statistik hari ini)</code></div>
+          {/* Quick command reference & 1-Click Copy Guide */}
+          <div className="bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl p-4 text-xs font-mono space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                <Send size={13} className="text-sky-500" />
+                Format Perintah Pencatatan Cepat Telegram:
+              </span>
+              <span className="text-[10px] text-slate-500 dark:text-zinc-400">
+                Klik tombol copy untuk langsung pakai
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              {[
+                { cmd: '/sell XAUUSD 0.83 +60', status: 'WIN', desc: 'Profit bersih murni di atas toleransi', color: 'emerald' },
+                { cmd: '/sell XAUUSD 0.83 +5 BE+', status: 'BE+', desc: 'Profit tipis di dalam batas toleransi BE', color: 'teal' },
+                { cmd: '/sell XAUUSD 0.83 0 BE', status: 'BE', desc: 'Impas 0 (tanpa profit atau loss)', color: 'slate' },
+                { cmd: '/sell XAUUSD 0.83 -5 BE-', status: 'BE-', desc: 'Loss tipis karena spread/komisi dalam toleransi', color: 'amber' },
+                { cmd: '/sell XAUUSD 0.83 -30', status: 'LOSS', desc: 'Loss murni melampaui batas toleransi', color: 'rose' },
+                { cmd: '/closed', status: 'RUNNING', desc: 'Quick wizard menutup posisi berjalan yang open', color: 'blue' },
+                { cmd: '/rekap', status: 'REPORT', desc: 'Rekapitulasi lengkap 5 outcome hari ini', color: 'indigo' },
+                { cmd: '/gold', status: 'HELPER', desc: 'Info pasar emas, sesi aktif & rumus pips XAUUSD', color: 'amber' },
+              ].map((item) => (
+                <div
+                  key={item.cmd}
+                  className="flex items-center justify-between p-2 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 transition-colors"
+                >
+                  <div className="flex items-center gap-2 overflow-hidden">
+                    <span
+                      className={cn(
+                        "text-[9px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0",
+                        item.color === 'emerald' && "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/50",
+                        item.color === 'teal' && "bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 border border-teal-200 dark:border-teal-800/50",
+                        item.color === 'slate' && "bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700",
+                        item.color === 'amber' && "bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800/50",
+                        item.color === 'rose' && "bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/50",
+                        item.color === 'blue' && "bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 border border-sky-200 dark:border-sky-800/50",
+                        item.color === 'indigo' && "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/50",
+                      )}
+                    >
+                      {item.status}
+                    </span>
+                    <code className="text-slate-900 dark:text-slate-100 font-bold text-[11px] truncate">
+                      {item.cmd}
+                    </code>
+                    <span className="hidden md:inline text-[10px] text-slate-400 dark:text-zinc-500 truncate">
+                      ({item.desc})
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleCopyCommand(item.cmd)}
+                    className={cn(
+                      "shrink-0 ml-2 px-2.5 py-1 rounded text-[10px] font-mono font-bold flex items-center gap-1 transition-all cursor-pointer",
+                      copiedCommand === item.cmd
+                        ? "bg-emerald-600 text-white"
+                        : "bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700 border border-slate-200 dark:border-zinc-700"
+                    )}
+                  >
+                    {copiedCommand === item.cmd ? (
+                      <>
+                        <Check size={11} />
+                        <span>Tersalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy size={11} />
+                        <span>Salin</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         </div>
