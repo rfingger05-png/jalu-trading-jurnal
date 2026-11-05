@@ -10,7 +10,7 @@ import {
   User 
 } from '../types';
 import { cn } from '../lib/utils';
-import { authFetch, safeParseDate, formatImageUrl, resizeImage } from '../utils';
+import { authFetch, safeParseDate, formatImageUrl, resizeImage, getChartSource } from '../utils';
 import { 
   Plus, 
   Search, 
@@ -253,16 +253,19 @@ export default function BacktestJournal({ user }: BacktestJournalProps) {
     e.target.value = '';
   };
 
-  // Handle Add TradingView Link / Snapshot URL for Attachments
+  // Handle Add Chart Link (TradingView / Traders Casa / Snapshot URL) for Attachments
   const handleAddTvLinkAttachment = () => {
     if (!tvAttachmentUrl.trim()) return;
-    const formattedUrl = formatImageUrl(tvAttachmentUrl.trim());
+    const raw = tvAttachmentUrl.trim();
+    const formattedUrl = formatImageUrl(raw);
+    const source = getChartSource(raw);
+    const sourceLabel = source.name || 'Link Chart';
     setAttachments(prev => [
       ...prev,
       {
         stage: tvAttachmentStage,
         image_url: formattedUrl,
-        caption: tvAttachmentCaption.trim() || `${tvAttachmentStage} (TradingView Link)`
+        caption: tvAttachmentCaption.trim() || `${tvAttachmentStage} (${sourceLabel})`
       }
     ]);
     setTvAttachmentUrl('');
@@ -881,7 +884,7 @@ export default function BacktestJournal({ user }: BacktestJournalProps) {
                 </div>
               </div>
 
-              {/* Section 2: Manual Chart Screenshots Documentation (TradingView Link & File Upload) */}
+              {/* Section 2: Manual Chart Screenshots Documentation (TradingView / Traders Casa Link & File Upload) */}
               <div className="pt-4 border-t border-slate-200 dark:border-zinc-800 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div>
@@ -889,7 +892,7 @@ export default function BacktestJournal({ user }: BacktestJournalProps) {
                       2. Dokumentasi Screenshot Chart (Before, After, &amp; Tahapan Analisis)
                     </span>
                     <p className="text-[10px] text-slate-500 dark:text-zinc-400 mt-0.5">
-                      Tempel link snapshot TradingView (URL /x/...) atau unggah file gambar screenshot chart
+                      Tempel link snapshot TradingView (/x/...) atau Traders Casa (Alt+S) atau unggah file gambar screenshot chart
                     </p>
                   </div>
 
@@ -906,7 +909,7 @@ export default function BacktestJournal({ user }: BacktestJournalProps) {
                       )}
                     >
                       <LinkIcon size={12} />
-                      <span>Link TradingView</span>
+                      <span>Link TV / Traders Casa</span>
                     </button>
                     <button
                       type="button"
@@ -929,16 +932,21 @@ export default function BacktestJournal({ user }: BacktestJournalProps) {
                   <div className="p-4 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                       <div className="sm:col-span-5 space-y-1">
-                        <label className="text-[10px] uppercase font-bold text-slate-600 dark:text-zinc-400 block">
-                          URL / Link TradingView Chart
-                        </label>
+                        <div className="flex items-center justify-between">
+                          <label className="text-[10px] uppercase font-bold text-slate-600 dark:text-zinc-400 block">
+                            URL / Link Chart (TradingView / Traders Casa)
+                          </label>
+                          <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-mono font-bold">
+                            Free &amp; Direct
+                          </span>
+                        </div>
                         <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 focus-within:border-red-600 dark:focus-within:border-red-500 shadow-2xs">
                           <LinkIcon size={13} className="text-slate-400 dark:text-zinc-500 shrink-0" />
                           <input
                             type="text"
                             value={tvAttachmentUrl}
                             onChange={(e) => setTvAttachmentUrl(e.target.value)}
-                            placeholder="https://www.tradingview.com/x/... atau URL snapshot"
+                            placeholder="https://www.tradingview.com/x/... atau traderscasa.com/..."
                             className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none font-mono"
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
@@ -1386,7 +1394,8 @@ export default function BacktestJournal({ user }: BacktestJournalProps) {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {viewingSession.attachments.map((att, i) => {
                       const displayImgUrl = formatImageUrl(att.image_url);
-                      const isTvLink = att.image_url.includes('tradingview.com');
+                      const source = getChartSource(att.image_url);
+                      const isWebLink = source.type === 'tradingview' || source.type === 'traderscasa' || source.type === 'link';
                       return (
                         <div 
                           key={i} 
@@ -1398,15 +1407,22 @@ export default function BacktestJournal({ user }: BacktestJournalProps) {
                             <div className="absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-black/75 text-white border border-white/20 backdrop-blur-xs">
                               {att.stage}
                             </div>
-                            {isTvLink && (
+                            {isWebLink && (
                               <a
                                 href={att.image_url}
                                 target="_blank"
                                 rel="noreferrer"
                                 onClick={(e) => e.stopPropagation()}
-                                className="absolute top-2 right-2 px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-blue-600/90 hover:bg-blue-600 text-white flex items-center gap-1 shadow-xs transition-colors"
+                                className={cn(
+                                  "absolute top-2 right-2 px-2 py-0.5 rounded text-[10px] font-mono font-medium text-white flex items-center gap-1 shadow-xs transition-colors",
+                                  source.type === 'traderscasa'
+                                    ? "bg-emerald-600/90 hover:bg-emerald-600"
+                                    : source.type === 'tradingview'
+                                    ? "bg-blue-600/90 hover:bg-blue-600"
+                                    : "bg-slate-700/90 hover:bg-slate-600"
+                                )}
                               >
-                                <span>TradingView</span>
+                                <span>{source.name}</span>
                                 <ExternalLink size={10} />
                               </a>
                             )}

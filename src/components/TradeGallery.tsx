@@ -17,7 +17,7 @@ import {
   ArrowUpRight,
   ArrowDownRight
 } from 'lucide-react';
-import { formatCurrency, formatImageUrl, resizeImage, authFetch, safeParseDate, detectTradingSession } from '../utils';
+import { formatCurrency, formatImageUrl, resizeImage, authFetch, safeParseDate, detectTradingSession, getChartSource } from '../utils';
 import { cn } from '../lib/utils';
 import { format } from 'date-fns';
 
@@ -327,8 +327,10 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                     const isBuy = (trade.direction || '').toLowerCase() === 'buy';
                     const imgBefore = trade.image_before || trade.image || trade.image_url;
                     const imgAfter = trade.image_after;
-                    const isTvBefore = Boolean(imgBefore && imgBefore.includes('tradingview.com'));
-                    const isTvAfter = Boolean(imgAfter && imgAfter.includes('tradingview.com'));
+                    const beforeSource = getChartSource(imgBefore);
+                    const afterSource = getChartSource(imgAfter);
+                    const isTvBefore = Boolean(imgBefore && (beforeSource.type === 'tradingview' || beforeSource.type === 'traderscasa' || imgBefore.startsWith('http')));
+                    const isTvAfter = Boolean(imgAfter && (afterSource.type === 'tradingview' || afterSource.type === 'traderscasa' || imgAfter.startsWith('http')));
                     const sessInfo = detectTradingSession(trade.trade_time || trade.created_at);
 
                     return (
@@ -351,10 +353,15 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   onClick={(e) => e.stopPropagation()}
-                                  className="absolute bottom-6 left-2 text-[8px] font-mono font-bold uppercase px-1.5 py-0.2 rounded bg-black/80 hover:bg-blue-600 text-white border border-slate-700 z-10 transition-colors"
-                                  title="Buka chart asli di TradingView"
+                                  className={cn(
+                                    "absolute bottom-6 left-2 text-[8px] font-mono font-bold uppercase px-1.5 py-0.2 rounded text-white border z-10 transition-colors",
+                                    beforeSource.type === 'traderscasa'
+                                      ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
+                                      : "bg-black/80 hover:bg-blue-600 border-slate-700"
+                                  )}
+                                  title={`Buka chart asli di ${beforeSource.name || 'Web'}`}
                                 >
-                                  TV ↗
+                                  {beforeSource.type === 'traderscasa' ? 'TC ↗' : beforeSource.type === 'tradingview' ? 'TV ↗' : 'Link ↗'}
                                 </a>
                               )}
                               {imgBefore ? (
@@ -379,10 +386,15 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   onClick={(e) => e.stopPropagation()}
-                                  className="absolute bottom-6 left-2 text-[8px] font-mono font-bold uppercase px-1.5 py-0.2 rounded bg-black/80 hover:bg-blue-600 text-white border border-slate-700 z-10 transition-colors"
-                                  title="Buka chart asli di TradingView"
+                                  className={cn(
+                                    "absolute bottom-6 left-2 text-[8px] font-mono font-bold uppercase px-1.5 py-0.2 rounded text-white border z-10 transition-colors",
+                                    afterSource.type === 'traderscasa'
+                                      ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
+                                      : "bg-black/80 hover:bg-blue-600 border-slate-700"
+                                  )}
+                                  title={`Buka chart asli di ${afterSource.name || 'Web'}`}
                                 >
-                                  TV ↗
+                                  {afterSource.type === 'traderscasa' ? 'TC ↗' : afterSource.type === 'tradingview' ? 'TV ↗' : 'Link ↗'}
                                 </a>
                               )}
                               {imgAfter ? (
@@ -558,8 +570,10 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
             {(() => {
               const lbBefore = lightboxTrade.image_before || lightboxTrade.image || lightboxTrade.image_url;
               const lbAfter = lightboxTrade.image_after;
-              const isTvBefore = Boolean(lbBefore && lbBefore.includes('tradingview.com'));
-              const isTvAfter = Boolean(lbAfter && lbAfter.includes('tradingview.com'));
+              const lbBeforeSource = getChartSource(lbBefore);
+              const lbAfterSource = getChartSource(lbAfter);
+              const isTvBefore = Boolean(lbBefore && (lbBeforeSource.type === 'tradingview' || lbBeforeSource.type === 'traderscasa' || lbBefore.startsWith('http')));
+              const isTvAfter = Boolean(lbAfter && (lbAfterSource.type === 'tradingview' || lbAfterSource.type === 'traderscasa' || lbAfter.startsWith('http')));
 
               return (
                 <div className="w-full h-80 sm:h-110 bg-slate-950 dark:bg-[#0A0A0A] rounded-xl border border-slate-200 dark:border-zinc-800 overflow-hidden relative">
@@ -575,9 +589,14 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                             href={lbBefore || '#'}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="absolute top-2 right-2 text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-black/80 hover:bg-blue-600 text-white border border-slate-700 z-10 transition-colors"
+                            className={cn(
+                              "absolute top-2 right-2 text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded text-white border z-10 transition-colors",
+                              lbBeforeSource.type === 'traderscasa'
+                                ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
+                                : "bg-black/80 hover:bg-blue-600 border-slate-700"
+                            )}
                           >
-                            TradingView ↗
+                            {lbBeforeSource.name ? `${lbBeforeSource.name} ↗` : 'Link Chart ↗'}
                           </a>
                         )}
                         {lbBefore ? (
@@ -597,9 +616,14 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                             href={lbAfter || '#'}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="absolute top-2 right-2 text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-black/80 hover:bg-blue-600 text-white border border-slate-700 z-10 transition-colors"
+                            className={cn(
+                              "absolute top-2 right-2 text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded text-white border z-10 transition-colors",
+                              lbAfterSource.type === 'traderscasa'
+                                ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
+                                : "bg-black/80 hover:bg-blue-600 border-slate-700"
+                            )}
                           >
-                            TradingView ↗
+                            {lbAfterSource.name ? `${lbAfterSource.name} ↗` : 'Link Chart ↗'}
                           </a>
                         )}
                         {lbAfter ? (
@@ -621,9 +645,14 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                           href={lbBefore || '#'}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="absolute top-3 right-3 text-[10px] font-mono font-bold uppercase px-2.5 py-1 rounded bg-black/80 hover:bg-blue-600 text-white border border-slate-700 z-10 transition-colors"
+                          className={cn(
+                            "absolute top-3 right-3 text-[10px] font-mono font-bold uppercase px-2.5 py-1 rounded text-white border z-10 transition-colors",
+                            lbBeforeSource.type === 'traderscasa'
+                              ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
+                              : "bg-black/80 hover:bg-blue-600 border-slate-700"
+                          )}
                         >
-                          Buka di TradingView ↗
+                          Buka di {lbBeforeSource.name || 'Chart'} ↗
                         </a>
                       )}
                       {lbBefore ? (
@@ -644,9 +673,14 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                           href={lbAfter || '#'}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="absolute top-3 right-3 text-[10px] font-mono font-bold uppercase px-2.5 py-1 rounded bg-black/80 hover:bg-blue-600 text-white border border-slate-700 z-10 transition-colors"
+                          className={cn(
+                            "absolute top-3 right-3 text-[10px] font-mono font-bold uppercase px-2.5 py-1 rounded text-white border z-10 transition-colors",
+                            lbAfterSource.type === 'traderscasa'
+                              ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
+                              : "bg-black/80 hover:bg-blue-600 border-slate-700"
+                          )}
                         >
-                          Buka di TradingView ↗
+                          Buka di {lbAfterSource.name || 'Chart'} ↗
                         </a>
                       )}
                       {lbAfter ? (

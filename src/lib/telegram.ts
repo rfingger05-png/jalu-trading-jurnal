@@ -283,10 +283,12 @@ export function getWibTimeAndSession(customTime?: string) {
   return { timeStr, sessionName, sessionDisplay, sessionBadge, timeRange };
 }
 
-// Helper to normalize TradingView share links to direct snapshot images
+// Helper to normalize TradingView and Traders Casa share links to direct snapshot images
 export function normalizeTradingViewUrl(url: string): string {
   if (!url) return '';
   const trimmed = url.trim();
+
+  // TradingView snapshot link (/x/...)
   if (trimmed.includes('tradingview.com/x/')) {
     const parts = trimmed.split('/x/');
     if (parts[1]) {
@@ -297,6 +299,22 @@ export function normalizeTradingViewUrl(url: string): string {
       }
     }
   }
+
+  // Traders Casa snapshot link
+  if (trimmed.includes('traderscasa.com')) {
+    if (trimmed.includes('/x/')) {
+      const parts = trimmed.split('/x/');
+      if (parts[1]) {
+        const id = parts[1].replace(/[^a-zA-Z0-9]/g, '');
+        if (id.length > 0) {
+          const firstChar = id.charAt(0).toLowerCase();
+          return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
+        }
+      }
+    }
+    return trimmed;
+  }
+
   return trimmed;
 }
 
@@ -1299,7 +1317,7 @@ export function initTelegramBot(db: any) {
     const msg = `📸 <b>CHART BEFORE - Analisis Sebelum Entry (Opsional)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `Kirim <b>Foto Screenshot</b> analisa entry langsung di chat\n` +
-                `<b>ATAU</b> tempelkan <b>Link TradingView</b> (cth: <code>https://www.tradingview.com/x/...</code>)\n\n` +
+                `<b>ATAU</b> tempelkan link chart <b>TradingView / Traders Casa</b> (cth: <code>https://www.tradingview.com/x/...</code> atau <code>https://app.traderscasa.com/...</code>)\n\n` +
                 `<i>Atau klik tombol lewati untuk langsung mencatat posisi running:</i>`;
 
     const imgKeyboard = [
@@ -1465,7 +1483,7 @@ export function initTelegramBot(db: any) {
     const msg = `📸 <b>CHART BEFORE - Analisis Sebelum Entry (Opsional)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `Kirim <b>Foto Screenshot</b> analisa sebelum entry langsung di chat\n` +
-                `<b>ATAU</b> tempelkan <b>Link TradingView</b> (cth: <code>https://www.tradingview.com/x/...</code>)\n\n` +
+                `<b>ATAU</b> tempelkan link chart <b>TradingView / Traders Casa</b> (cth: <code>https://www.tradingview.com/x/...</code> atau <code>https://app.traderscasa.com/...</code>)\n\n` +
                 `<i>Atau klik tombol lewati:</i>`;
 
     const imgKeyboard = [
@@ -1497,7 +1515,7 @@ export function initTelegramBot(db: any) {
     const msg = `📸 <b>CHART AFTER - Hasil Sesudah Selesai (Opsional)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `Kirim <b>Foto Screenshot</b> hasil trade langsung di chat\n` +
-                `<b>ATAU</b> tempelkan <b>Link TradingView</b> (cth: <code>https://www.tradingview.com/x/...</code>)\n\n` +
+                `<b>ATAU</b> tempelkan link chart <b>TradingView / Traders Casa</b> (cth: <code>https://www.tradingview.com/x/...</code> atau <code>https://app.traderscasa.com/...</code>)\n\n` +
                 `<i>Atau klik tombol lewati untuk langsung menyelesaikan & simpan:</i>`;
 
     const imgKeyboard = [
@@ -2408,7 +2426,7 @@ export function initTelegramBot(db: any) {
       `Hasil: <b>${resLabel}</b> | P/L: <b>${sign}$${(cs.pnl || 0).toFixed(2)}</b>\n` +
       `⏰ Jam Tutup: <b>${cs.close_time || 'Sekarang'} WIB</b>\n\n` +
       `Kirim <b>Foto Screenshot</b> hasil penutupan trade langsung di chat\n` +
-      `<b>ATAU</b> tempelkan <b>Link TradingView</b> (cth: <code>https://www.tradingview.com/x/...</code>)\n\n` +
+      `<b>ATAU</b> tempelkan link chart <b>TradingView / Traders Casa</b> (cth: <code>https://www.tradingview.com/x/...</code> atau <code>https://app.traderscasa.com/...</code>)\n\n` +
       `<i>Atau klik tombol di bawah untuk langsung menyelesaikan & menyimpan ke jurnal:</i>`;
 
     const btns = [

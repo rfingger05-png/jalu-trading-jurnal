@@ -100,7 +100,7 @@ export interface BacktestAttachment {
   id?: number;
   session_id?: number;
   user_id?: number;
-  image_data: string; // base64 or TradingView snapshot url
+  image_data: string; // base64 or TradingView / Traders Casa snapshot url
   stage?: BacktestStage | string;
   description?: string;
   sort_order?: number;

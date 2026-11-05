@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { cn } from '../lib/utils';
 import { Clock, PlusCircle, Link as LinkIcon, Image as ImageIcon, Check, RefreshCw, Upload } from 'lucide-react';
-import { resizeImage, authFetch, detectTradingSession, formatImageUrl } from '../utils';
+import { resizeImage, authFetch, detectTradingSession, formatImageUrl, getChartSource } from '../utils';
 import { User } from '../types';
 
 type FormValues = {
@@ -321,7 +321,7 @@ export default function TradeForm({
             </span>
           </div>
           <span className="text-[10px] text-slate-500 dark:text-zinc-400">
-            Upload File atau Tempel Link TradingView
+            Upload File atau Tempel Link Chart (TradingView / Traders Casa)
           </span>
         </div>
 
@@ -334,13 +334,25 @@ export default function TradeForm({
                 1. BEFORE (ENTRY)
               </span>
               {(imageBefore || tvInputBefore) && (
-                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
-                  <Check size={12} /> Terpasang
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {tvInputBefore && (
+                    <span className={cn(
+                      "text-[9px] font-mono px-1.5 py-0.2 rounded font-bold uppercase",
+                      tvInputBefore.includes('traderscasa.com') 
+                        ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700" 
+                        : "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400 border border-blue-300 dark:border-blue-700"
+                    )}>
+                      {getChartSource(tvInputBefore).name}
+                    </span>
+                  )}
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
+                    <Check size={12} /> Terpasang
+                  </span>
+                </div>
               )}
             </div>
 
-            {/* Toggle Tab: TradingView Link vs Upload File */}
+            {/* Toggle Tab: TradingView / Traders Casa Link vs Upload File */}
             <div className="flex rounded-md p-0.5 bg-slate-200/80 dark:bg-zinc-900 text-[10px] font-bold">
               <button
                 type="button"
@@ -352,7 +364,7 @@ export default function TradeForm({
                     : "text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white"
                 )}
               >
-                Link TradingView
+                Link TV / Traders Casa
               </button>
               <button
                 type="button"
@@ -373,13 +385,13 @@ export default function TradeForm({
                 <LinkIcon size={12} className="text-slate-400 dark:text-zinc-500 shrink-0" />
                 <input
                   type="text"
-                  placeholder="https://www.tradingview.com/x/..."
+                  placeholder="https://www.tradingview.com/x/... atau traderscasa.com/..."
                   value={tvInputBefore}
                   onChange={(e) => {
                     setTvInputBefore(e.target.value);
                     if (e.target.value) setImageBefore('');
                   }}
-                  className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none"
+                  className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none font-mono"
                 />
               </div>
             ) : (
@@ -423,13 +435,25 @@ export default function TradeForm({
                 2. AFTER (OUTCOME)
               </span>
               {(imageAfter || tvInputAfter) && (
-                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
-                  <Check size={12} /> Terpasang
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {tvInputAfter && (
+                    <span className={cn(
+                      "text-[9px] font-mono px-1.5 py-0.2 rounded font-bold uppercase",
+                      tvInputAfter.includes('traderscasa.com') 
+                        ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700" 
+                        : "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-400 border border-blue-300 dark:border-blue-700"
+                    )}>
+                      {getChartSource(tvInputAfter).name}
+                    </span>
+                  )}
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
+                    <Check size={12} /> Terpasang
+                  </span>
+                </div>
               )}
             </div>
 
-            {/* Toggle Tab: TradingView Link vs Upload File */}
+            {/* Toggle Tab: TradingView / Traders Casa Link vs Upload File */}
             <div className="flex rounded-md p-0.5 bg-slate-200/80 dark:bg-zinc-900 text-[10px] font-bold">
               <button
                 type="button"
@@ -441,7 +465,7 @@ export default function TradeForm({
                     : "text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white"
                 )}
               >
-                Link TradingView
+                Link TV / Traders Casa
               </button>
               <button
                 type="button"
@@ -462,13 +486,13 @@ export default function TradeForm({
                 <LinkIcon size={12} className="text-slate-400 dark:text-zinc-500 shrink-0" />
                 <input
                   type="text"
-                  placeholder="https://www.tradingview.com/x/..."
+                  placeholder="https://www.tradingview.com/x/... atau traderscasa.com/..."
                   value={tvInputAfter}
                   onChange={(e) => {
                     setTvInputAfter(e.target.value);
                     if (e.target.value) setImageAfter('');
                   }}
-                  className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none"
+                  className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none font-mono"
                 />
               </div>
             ) : (

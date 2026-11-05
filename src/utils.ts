@@ -57,12 +57,39 @@ export const resizeImage = (file: File): Promise<string> => {
 
 export const formatImageUrl = (url?: string | null): string => {
   if (!url) return '';
-  if (url.includes('tradingview.com/x/')) {
-    const id = url.split('/x/')[1].replace(/\//g, '');
-    const firstChar = id.charAt(0).toLowerCase();
-    return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
+  const trimmed = url.trim();
+
+  // TradingView snapshot link (/x/...)
+  if (trimmed.includes('tradingview.com/x/')) {
+    const id = trimmed.split('/x/')[1]?.replace(/[^a-zA-Z0-9]/g, '');
+    if (id) {
+      const firstChar = id.charAt(0).toLowerCase();
+      return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
+    }
   }
-  return url;
+
+  // Traders Casa snapshot or chart link
+  if (trimmed.includes('traderscasa.com')) {
+    if (trimmed.includes('/x/')) {
+      const id = trimmed.split('/x/')[1]?.replace(/[^a-zA-Z0-9]/g, '');
+      if (id) {
+        const firstChar = id.charAt(0).toLowerCase();
+        return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
+      }
+    }
+    return trimmed;
+  }
+
+  return trimmed;
+};
+
+export const getChartSource = (url?: string | null): { name: string; type: 'traderscasa' | 'tradingview' | 'image' | 'link' | 'none' } => {
+  if (!url) return { name: '', type: 'none' };
+  if (url.includes('traderscasa.com')) return { name: 'Traders Casa', type: 'traderscasa' };
+  if (url.includes('tradingview.com')) return { name: 'TradingView', type: 'tradingview' };
+  if (url.startsWith('data:image/')) return { name: 'Upload File', type: 'image' };
+  if (url.startsWith('http://') || url.startsWith('https://')) return { name: 'Link Chart', type: 'link' };
+  return { name: 'Chart', type: 'none' };
 };
 
 export function getAuthToken(): string | null {

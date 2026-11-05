@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Trade } from '../types';
 import { X, Clock, Link as LinkIcon, Upload, ImageIcon } from 'lucide-react';
 import { Input, Label } from './TradeForm';
-import { resizeImage, formatImageUrl, authFetch, detectTradingSession } from '../utils';
+import { resizeImage, formatImageUrl, authFetch, detectTradingSession, getChartSource } from '../utils';
 import { cn } from '../lib/utils';
 
 export default function EditTradeModal({ trade, onClose, onUpdated }: { trade: Trade, onClose: () => void, onUpdated: () => void }) {
@@ -182,7 +182,7 @@ export default function EditTradeModal({ trade, onClose, onUpdated }: { trade: T
                     imageInputMode === 'link' ? "bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs" : "text-slate-500"
                   )}
                 >
-                  Link TV
+                  Link TV / Traders Casa
                 </button>
                 <button
                   type="button"
@@ -202,13 +202,13 @@ export default function EditTradeModal({ trade, onClose, onUpdated }: { trade: T
                 <LinkIcon size={12} className="text-slate-400 dark:text-zinc-500 shrink-0" />
                 <input
                   type="text"
-                  placeholder="https://www.tradingview.com/x/..."
+                  placeholder="https://www.tradingview.com/x/... atau traderscasa.com/..."
                   value={tvUrl}
                   onChange={(e) => {
                     setTvUrl(e.target.value);
                     if (e.target.value) setImage(null);
                   }}
-                  className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none"
+                  className="w-full bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none font-mono"
                 />
               </div>
             ) : (

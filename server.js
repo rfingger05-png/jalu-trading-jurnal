@@ -512,6 +512,19 @@ function normalizeTradingViewUrl(url) {
       }
     }
   }
+  if (trimmed.includes("traderscasa.com")) {
+    if (trimmed.includes("/x/")) {
+      const parts = trimmed.split("/x/");
+      if (parts[1]) {
+        const id = parts[1].replace(/[^a-zA-Z0-9]/g, "");
+        if (id.length > 0) {
+          const firstChar = id.charAt(0).toLowerCase();
+          return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
+        }
+      }
+    }
+    return trimmed;
+  }
   return trimmed;
 }
 var journalSessions = /* @__PURE__ */ new Map();
@@ -1334,7 +1347,7 @@ atau <b>sudah selesai (Closed)</b>?`;
     const msg = `\u{1F4F8} <b>CHART BEFORE - Analisis Sebelum Entry (Opsional)</b>
 \u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501
 Kirim <b>Foto Screenshot</b> analisa entry langsung di chat
-<b>ATAU</b> tempelkan <b>Link TradingView</b> (cth: <code>https://www.tradingview.com/x/...</code>)
+<b>ATAU</b> tempelkan link chart <b>TradingView / Traders Casa</b> (cth: <code>https://www.tradingview.com/x/...</code> atau <code>https://app.traderscasa.com/...</code>)
 
 <i>Atau klik tombol lewati untuk langsung mencatat posisi running:</i>`;
     const imgKeyboard = [
@@ -1475,7 +1488,7 @@ Ketik alasan penutupan trade ini di chat
     const msg = `\u{1F4F8} <b>CHART BEFORE - Analisis Sebelum Entry (Opsional)</b>
 \u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501
 Kirim <b>Foto Screenshot</b> analisa sebelum entry langsung di chat
-<b>ATAU</b> tempelkan <b>Link TradingView</b> (cth: <code>https://www.tradingview.com/x/...</code>)
+<b>ATAU</b> tempelkan link chart <b>TradingView / Traders Casa</b> (cth: <code>https://www.tradingview.com/x/...</code> atau <code>https://app.traderscasa.com/...</code>)
 
 <i>Atau klik tombol lewati:</i>`;
     const imgKeyboard = [
@@ -1503,7 +1516,7 @@ Kirim <b>Foto Screenshot</b> analisa sebelum entry langsung di chat
     const msg = `\u{1F4F8} <b>CHART AFTER - Hasil Sesudah Selesai (Opsional)</b>
 \u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501
 Kirim <b>Foto Screenshot</b> hasil trade langsung di chat
-<b>ATAU</b> tempelkan <b>Link TradingView</b> (cth: <code>https://www.tradingview.com/x/...</code>)
+<b>ATAU</b> tempelkan link chart <b>TradingView / Traders Casa</b> (cth: <code>https://www.tradingview.com/x/...</code> atau <code>https://app.traderscasa.com/...</code>)
 
 <i>Atau klik tombol lewati untuk langsung menyelesaikan & simpan:</i>`;
     const imgKeyboard = [
@@ -2346,7 +2359,7 @@ Hasil: <b>${resLabel}</b> | P/L: <b>${sign}$${(cs.pnl || 0).toFixed(2)}</b>
 \u23F0 Jam Tutup: <b>${cs.close_time || "Sekarang"} WIB</b>
 
 Kirim <b>Foto Screenshot</b> hasil penutupan trade langsung di chat
-<b>ATAU</b> tempelkan <b>Link TradingView</b> (cth: <code>https://www.tradingview.com/x/...</code>)
+<b>ATAU</b> tempelkan link chart <b>TradingView / Traders Casa</b> (cth: <code>https://www.tradingview.com/x/...</code> atau <code>https://app.traderscasa.com/...</code>)
 
 <i>Atau klik tombol di bawah untuk langsung menyelesaikan & menyimpan ke jurnal:</i>`;
     const btns = [
