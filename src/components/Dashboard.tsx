@@ -16,7 +16,9 @@ import {
   ExternalLink,
   Flame,
   CheckCircle2,
-  AlertTriangle
+  AlertTriangle,
+  Eye,
+  Camera
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -28,6 +30,7 @@ import {
   ReferenceLine
 } from 'recharts';
 import QuickLotDisplay from './QuickLotDisplay';
+import TradeDetailModal from './TradeDetailModal';
 import { summarizeOutcomes, classifyTradeOutcome, getOutcomeBadgeClasses } from '../lib/tradeClassification';
 
 interface DashboardProps {
@@ -57,8 +60,8 @@ export default function Dashboard({
   const [editingTargetValue, setEditingTargetValue] = useState<string>('');
   const [isSavingTarget, setIsSavingTarget] = useState<boolean>(false);
 
-  // Screenshot Preview Modal state
-  const [previewImage, setPreviewImage] = useState<string | null>(null);
+  // Trade Detail Modal state
+  const [detailTrade, setDetailTrade] = useState<Trade | null>(null);
 
   // Info Tooltip for Consistency Matrix
   const [showMatrixLegend, setShowMatrixLegend] = useState<boolean>(false);
@@ -819,10 +822,15 @@ export default function Dashboard({
                     const classification = classifyTradeOutcome(t, user?.be_tolerance || 1.0);
                     const outcomeStyle = getOutcomeBadgeClasses(classification.outcome);
                     const isBuy = (t.direction || '').toLowerCase() === 'buy';
-                    const hasImage = Boolean(t.image || t.image_url);
+                    const hasChart = Boolean(t.tv_before || t.tv_after || t.image_before || t.image_after || t.image || t.image_url);
+                    const hasDetails = Boolean(hasChart || t.reason || t.notes);
 
                     return (
-                      <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors">
+                      <tr
+                        key={t.id}
+                        onClick={() => setDetailTrade(t)}
+                        className="hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors cursor-pointer"
+                      >
                         <td className="px-3.5 py-3 text-slate-500 dark:text-zinc-400">
                           {safeFormatDate(t.created_at, 'dd MMM, HH:mm')}
                         </td>
@@ -865,15 +873,22 @@ export default function Dashboard({
                             {classification.label}
                           </span>
                         </td>
-                        <td className="px-3.5 py-3 text-center">
-                          {hasImage ? (
+                        <td className="px-3.5 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                          {hasDetails ? (
                             <button
-                              onClick={() => setPreviewImage(t.image || t.image_url || null)}
-                              className="text-[10px] font-mono text-red-600 hover:text-red-700 dark:text-red-500 dark:hover:text-red-400 hover:underline flex items-center gap-1 mx-auto cursor-pointer"
-                              title="Lihat screenshot chart"
+                              type="button"
+                              onClick={() => setDetailTrade(t)}
+                              className={cn(
+                                "text-[10px] font-mono inline-flex items-center gap-1 mx-auto px-2 py-1 rounded transition-colors cursor-pointer",
+                                hasChart
+                                  ? "text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 bg-red-50 dark:bg-red-950/40"
+                                  : "text-slate-600 hover:text-slate-900 dark:text-zinc-300 dark:hover:text-white bg-slate-100 dark:bg-zinc-800"
+                              )}
+                              title="Lihat Alasan Entry & Chart Before-After"
                             >
-                              <ExternalLink size={12} />
-                              <span>View</span>
+                              <Eye size={12} />
+                              {hasChart && <Camera size={11} />}
+                              <span>Detail</span>
                             </button>
                           ) : (
                             <span className="text-slate-300 dark:text-zinc-600">-</span>
@@ -1006,27 +1021,14 @@ export default function Dashboard({
       )}
 
       {/* ======================================================== */}
-      {/* Chart Screenshot Preview Modal                            */}
+      {/* Trade Detail & Before-After Gallery Modal                */}
       {/* ======================================================== */}
-      {previewImage && (
-        <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
-          onClick={() => setPreviewImage(null)}
-        >
-          <div className="relative max-w-4xl max-h-[90vh] bg-white dark:bg-zinc-900 p-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 shadow-2xl">
-            <button
-              onClick={() => setPreviewImage(null)}
-              className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-red-600 dark:bg-red-500 text-white flex items-center justify-center cursor-pointer shadow-lg hover:bg-red-700 dark:hover:bg-red-600 transition-colors"
-            >
-              <X size={16} />
-            </button>
-            <img 
-              src={previewImage} 
-              alt="Trade Chart Screenshot" 
-              className="max-h-[85vh] w-auto rounded-lg object-contain"
-            />
-          </div>
-        </div>
+      {detailTrade && (
+        <TradeDetailModal
+          trade={detailTrade}
+          user={user}
+          onClose={() => setDetailTrade(null)}
+        />
       )}
 
     </div>

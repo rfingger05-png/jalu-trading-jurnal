@@ -134,8 +134,9 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
         const q = searchQuery.toLowerCase();
         const pair = (t.pair || '').toLowerCase();
         const setup = (t.setup_name || '').toLowerCase();
+        const reason = (t.reason || '').toLowerCase();
         const notes = (t.notes || '').toLowerCase();
-        if (!pair.includes(q) && !setup.includes(q) && !notes.includes(q)) return false;
+        if (!pair.includes(q) && !setup.includes(q) && !reason.includes(q) && !notes.includes(q)) return false;
       }
 
       return true;
@@ -325,8 +326,8 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                     const isWin = (trade.result || '').toLowerCase() === 'win';
                     const isLoss = (trade.result || '').toLowerCase() === 'loss';
                     const isBuy = (trade.direction || '').toLowerCase() === 'buy';
-                    const imgBefore = trade.image_before || trade.image || trade.image_url;
-                    const imgAfter = trade.image_after;
+                    const imgBefore = trade.tv_before || trade.image_before || trade.image || trade.image_url;
+                    const imgAfter = trade.tv_after || trade.image_after;
                     const beforeSource = getChartSource(imgBefore);
                     const afterSource = getChartSource(imgAfter);
                     const isTvBefore = Boolean(imgBefore && (beforeSource.type === 'tradingview' || beforeSource.type === 'traderscasa' || imgBefore.startsWith('http')));
@@ -568,8 +569,8 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
 
             {/* Main Visual Display */}
             {(() => {
-              const lbBefore = lightboxTrade.image_before || lightboxTrade.image || lightboxTrade.image_url;
-              const lbAfter = lightboxTrade.image_after;
+              const lbBefore = lightboxTrade.tv_before || lightboxTrade.image_before || lightboxTrade.image || lightboxTrade.image_url;
+              const lbAfter = lightboxTrade.tv_after || lightboxTrade.image_after;
               const lbBeforeSource = getChartSource(lbBefore);
               const lbAfterSource = getChartSource(lbAfter);
               const isTvBefore = Boolean(lbBefore && (lbBeforeSource.type === 'tradingview' || lbBeforeSource.type === 'traderscasa' || lbBefore.startsWith('http')));

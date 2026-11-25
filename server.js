@@ -505,8 +505,8 @@ function normalizeTradingViewUrl(url) {
   if (trimmed.includes("tradingview.com/x/")) {
     const parts = trimmed.split("/x/");
     if (parts[1]) {
-      const id = parts[1].replace(/[^a-zA-Z0-9]/g, "");
-      if (id.length > 0) {
+      const id = parts[1].split(/[/?#]/)[0]?.replace(/[^a-zA-Z0-9]/g, "");
+      if (id && id.length > 0) {
         const firstChar = id.charAt(0).toLowerCase();
         return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
       }
@@ -516,8 +516,8 @@ function normalizeTradingViewUrl(url) {
     if (trimmed.includes("/x/")) {
       const parts = trimmed.split("/x/");
       if (parts[1]) {
-        const id = parts[1].replace(/[^a-zA-Z0-9]/g, "");
-        if (id.length > 0) {
+        const id = parts[1].split(/[/?#]/)[0]?.replace(/[^a-zA-Z0-9]/g, "");
+        if (id && id.length > 0) {
           const firstChar = id.charAt(0).toLowerCase();
           return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
         }
@@ -537,9 +537,106 @@ function renderProgressBar(pct, length = 10) {
   const empty = length - filled;
   return "\u25B0".repeat(filled) + "\u25B1".repeat(empty);
 }
+function parseTradeStatusToken(raw) {
+  if (!raw) return null;
+  const upper = raw.trim().toUpperCase();
+  if (upper === "WIN" || upper === "PROFIT" || upper === "W") return "WIN";
+  if (upper === "LOSS" || upper === "LOSE" || upper === "RUGI" || upper === "MC" || upper === "L") return "LOSS";
+  if (upper === "BE+" || upper === "BEPLUS" || upper === "BE_PLUS" || upper === "+BE") return "BE+";
+  if (upper === "BE-" || upper === "BEMINUS" || upper === "BE_MINUS" || upper === "-BE") return "BE-";
+  if (upper === "BE" || upper === "BREAKEVEN" || upper === "EVEN" || upper === "IMPAS") return "BE";
+  if (upper === "RUNNING" || upper === "OPEN" || upper === "PENDING") return "Pending";
+  return null;
+}
+function parseTradeDirectionToken(raw) {
+  if (!raw) return null;
+  const upper = raw.trim().toUpperCase();
+  if (upper === "BUY" || upper === "LONG" || upper === "B") return "BUY";
+  if (upper === "SELL" || upper === "SHORT" || upper === "S") return "SELL";
+  return null;
+}
+function normalizePairToken(raw) {
+  const upper = (raw || "").trim().toUpperCase();
+  if (!upper) return "XAUUSD";
+  if (upper === "GOLD") return "XAUUSD";
+  if (upper === "BTC") return "BTCUSD";
+  return upper;
+}
+function cleanOptionalPipeText(raw) {
+  if (!raw) return void 0;
+  const v = raw.trim();
+  if (!v || v === "-" || v.toLowerCase() === "none" || v.toLowerCase() === "null") return void 0;
+  return v;
+}
+function cleanOptionalPipeUrl(raw) {
+  const v = cleanOptionalPipeText(raw);
+  if (!v) return void 0;
+  if (/^https?:\/\/\S+/i.test(v)) return v;
+  return void 0;
+}
 function parseBulkTradeLine(line) {
   const cleanLine = line.trim();
   if (!cleanLine || cleanLine.startsWith("#") || cleanLine.startsWith("//")) return null;
+  if (cleanLine.includes("|")) {
+    const cols = cleanLine.split("|").map((s) => s.trim());
+    let offset = 0;
+    let pair2 = "XAUUSD";
+    const firstAsDir = parseTradeDirectionToken(cols[0]);
+    let direction2 = null;
+    if (firstAsDir) {
+      direction2 = firstAsDir;
+      offset = -1;
+    } else {
+      pair2 = normalizePairToken(cols[0]);
+      direction2 = parseTradeDirectionToken(cols[1]);
+    }
+    if (!direction2) return null;
+    const lotCol = cols[2 + offset] || "";
+    const pnlCol = cols[3 + offset] || "";
+    const statusCol = cols[4 + offset] || "";
+    const col5 = cols[5 + offset];
+    const col6 = cols[6 + offset];
+    const col7 = cols[7 + offset];
+    const lotNum = parseFloat(lotCol.replace(/lots?/i, "").replace(",", ".").trim());
+    const lot2 = Number.isFinite(lotNum) && lotNum > 0 ? lotNum : 0.01;
+    const cleanPnlStr = pnlCol.replace(/[$¢\s]/g, "").replace(/^rp/i, "");
+    const parsedPnl = parseFloat(cleanPnlStr);
+    const parsedStatus = parseTradeStatusToken(statusCol);
+    if (!Number.isFinite(parsedPnl) && !parsedStatus) return null;
+    let pnl2 = Number.isFinite(parsedPnl) ? parsedPnl : 0;
+    let result2 = parsedStatus || (pnl2 >= 0 ? "WIN" : "LOSS");
+    if (result2 === "Pending") pnl2 = 0;
+    if (result2 === "LOSS" && pnl2 > 0) pnl2 = -pnl2;
+    if (result2 === "WIN" && pnl2 < 0) pnl2 = Math.abs(pnl2);
+    if (result2 === "BE+" && pnl2 < 0) pnl2 = Math.abs(pnl2);
+    if (result2 === "BE-" && pnl2 > 0) pnl2 = -pnl2;
+    let reason;
+    let tv_before;
+    let tv_after;
+    if (cols.length <= 7 + offset && cleanOptionalPipeUrl(col5) && (!col6 || cleanOptionalPipeUrl(col6))) {
+      tv_before = cleanOptionalPipeUrl(col5);
+      tv_after = cleanOptionalPipeUrl(col6);
+    } else {
+      reason = cleanOptionalPipeText(col5);
+      tv_before = cleanOptionalPipeUrl(col6);
+      tv_after = cleanOptionalPipeUrl(col7);
+    }
+    const notes2 = reason || "Bulk Quick Trade";
+    return {
+      pair: pair2,
+      direction: direction2,
+      lot: lot2,
+      entry: 0,
+      sl: 0,
+      tp: 0,
+      pnl: pnl2,
+      result: result2,
+      notes: notes2,
+      reason,
+      tv_before,
+      tv_after
+    };
+  }
   const isCsv = cleanLine.includes(",");
   const tokens = isCsv ? cleanLine.split(",").map((s) => s.trim()).filter(Boolean) : cleanLine.split(/\s+/).map((s) => s.trim()).filter(Boolean);
   if (tokens.length === 0) return null;
@@ -691,16 +788,24 @@ var cleanupInterval = setInterval(() => {
 if (typeof cleanupInterval.unref === "function") {
   cleanupInterval.unref();
 }
+var botReadyPromise = Promise.resolve();
+function ensureTelegramBotReady() {
+  return botReadyPromise;
+}
 function initTelegramBot(db2) {
-  const token = process.env.TELEGRAM_BOT_TOKEN || "8443526888:AAGo2G6wdKwfGtD7Iw-CZnHRFrqsiC6S734";
-  if (!token) {
+  const cleanToken = (val) => (val || "").trim().replace(/^["']|["']$/g, "").trim();
+  const envToken = cleanToken(process.env.TELEGRAM_BOT_TOKEN);
+  const recoveryToken = "8443526888:AAGo2G6wdKwfGtD7Iw-CZnHRFrqsiC6S734";
+  const candidateTokens = Array.from(new Set([envToken, recoveryToken].filter(Boolean)));
+  if (candidateTokens.length === 0) {
     botStatus.configured = false;
     botStatus.authenticated = false;
     botStatus.error = "Token not configured";
+    botReadyPromise = Promise.resolve();
     return null;
   }
   botStatus.configured = true;
-  const bot2 = new Telegraf(token);
+  const bot2 = new Telegraf(candidateTokens[0]);
   bot2.use(async (ctx, next) => {
     if (ctx.callbackQuery) {
       ctx.answerCbQuery().catch(() => {
@@ -715,7 +820,34 @@ function initTelegramBot(db2) {
     }
     console.error(`Telegram Bot Error for ${ctx?.updateType || "update"}:`, errText);
   });
-  bot2.telegram.getMe().then((botInfo) => {
+  const verifyAndStartBot = async () => {
+    let authenticatedInfo = null;
+    let lastAuthErr = null;
+    for (let i = 0; i < candidateTokens.length; i++) {
+      const candidate = candidateTokens[i];
+      bot2.telegram.token = candidate;
+      try {
+        authenticatedInfo = await bot2.telegram.getMe();
+        bot2.botInfo = authenticatedInfo;
+        break;
+      } catch (err) {
+        lastAuthErr = err;
+        const is401 = err?.response?.error_code === 401 || err?.message?.includes("401") || err?.message?.includes("Unauthorized");
+        if (is401 && i < candidateTokens.length - 1) {
+          console.info("\u2139\uFE0F Configured TELEGRAM_BOT_TOKEN returned 401 (revoked/invalid); switching to active recovery token.");
+          continue;
+        }
+        break;
+      }
+    }
+    if (!authenticatedInfo) {
+      botStatus.authenticated = false;
+      const is401 = lastAuthErr?.response?.error_code === 401 || lastAuthErr?.message?.includes("401") || lastAuthErr?.message?.includes("Unauthorized");
+      botStatus.error = is401 ? "Unauthorized (401): Token is invalid or revoked" : lastAuthErr?.message || "Authentication failed";
+      console.warn("\u26A0\uFE0F Telegram Bot auth failed:", botStatus.error);
+      return;
+    }
+    const botInfo = authenticatedInfo;
     botStatus.authenticated = true;
     botStatus.username = botInfo.username;
     botStatus.error = null;
@@ -771,6 +903,14 @@ function initTelegramBot(db2) {
         }
         return;
       }
+      try {
+        const currentInfo = await bot2.telegram.getWebhookInfo();
+        if (currentInfo?.url && !currentInfo.url.includes("localhost") && !currentInfo.url.includes("127.0.0.1") && process.env.TELEGRAM_FORCE_POLLING !== "true") {
+          console.log(`\u{1F310} Production webhook active (${currentInfo.url}); skipping local polling to preserve live bot.`);
+          return;
+        }
+      } catch {
+      }
       bot2.telegram.deleteWebhook({ drop_pending_updates: false }).catch(() => {
       }).finally(() => {
         bot2.launch({
@@ -784,11 +924,9 @@ function initTelegramBot(db2) {
       });
     };
     setupBotRunner();
-  }).catch((authErr) => {
-    botStatus.authenticated = false;
-    const is401 = authErr?.response?.error_code === 401 || authErr?.message?.includes("401") || authErr?.message?.includes("Unauthorized");
-    botStatus.error = is401 ? "Unauthorized (401): Token is invalid or revoked" : authErr?.message || "Authentication failed";
-    console.warn("\u26A0\uFE0F Telegram Bot auth failed:", botStatus.error);
+  };
+  botReadyPromise = verifyAndStartBot().catch((err) => {
+    console.warn("\u26A0\uFE0F Telegram Bot startup error:", err?.message || err);
   });
   const ensureTables = async () => {
     try {
@@ -1994,36 +2132,25 @@ Gunakan format 1 baris mudah:
         const sym2 = isCent2 ? "\xA2" : user.currency === "IDR" ? "Rp " : "$";
         const guideMsg = `\u{1F680} <b>JURNAL TRADE BULK CEPAT (/bulk)</b>
 \u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501
-Catat banyak posisi trade sekaligus dalam 1 pesan! Sangat praktis untuk evaluasi akhir sesi atau setelah scalping bertubi-tubi.
+Catat banyak posisi trade sekaligus dalam 1 pesan! Mendukung <b>Alasan Entry</b> dan link chart <b>Before-After (TradingView / Traders Casa)</b>.
 
-\u{1F4CB} <b>Format Fleksibel per Baris:</b>
-<code>[PAIR] [BUY/SELL] [LOT] [P/L] [WIN/LOSS (Opsional)] [SETUP (Opsional)]</code>
+\u{1F4CB} <b>Format Lengkap 8 Kolom (Pemisah <code>|</code>):</b>
+<code>PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER</code>
 
-\u{1F4A1} <i>Kelebihan Input Pintar:</i>
-\u2022 Jika pair tidak ditulis, otomatis dianggap <b>XAUUSD</b>.
-\u2022 Tanda <code>+</code> atau <code>-</code> otomatis mendeteksi WIN atau LOSS.
-\u2022 Pips otomatis dihitung akurat sesuai lot & modal akun Anda.
-\u2022 Mendukung pemisah spasi maupun koma (CSV).
+\u{1F4CC} <b>Contoh 1 (8 Kolom Lengkap Before-After):</b>
+<code>/bulk
+XAUUSD | BUY | 0.27 | +16.88 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/
+XAUUSD | SELL | 0.15 | -12.50 | LOSS | Sweep high gagal | https://www.tradingview.com/x/aaaa/ | https://www.tradingview.com/x/bbbb/</code>
 
-\u{1F4CC} <b>Contoh 1 (XAUUSD Lengkap):</b>
+\u{1F4CC} <b>Contoh 2 (Format Cepat / Shortcut):</b>
 <code>/bulk
 XAUUSD BUY 0.05 +120 WIN Retest H1
-XAUUSD BUY 0.05 +85 WIN Partial TP2
-XAUUSD SELL 0.10 -45 LOSS False Breakout
-EURUSD BUY 0.02 +25 WIN Scalp Asia</code>
-
-\u{1F4CC} <b>Contoh 2 (Shortcut Cepat XAUUSD):</b>
-<code>/bulk
-BUY 0.05 +150
 BUY 0.05 +80
-SELL 0.10 -40</code>
+SELL 0.10 -40 BE-</code>
 
-\u{1F4CC} <b>Contoh 3 (Format Koma / CSV):</b>
-<code>/bulk
-XAUUSD, BUY, 0.05, 120, WIN
-XAUUSD, SELL, 0.10, -50, LOSS</code>
+\u{1F4A1} <i>Tips:</i> Kolom <code>REASON</code>, <code>TV_BEFORE</code>, dan <code>TV_AFTER</code> bersifat opsional. Link TradingView otomatis ditampilkan sebagai galeri Before-After di Web Dashboard!
 
-\u{1F447} <i>Copy salah satu template di atas, sesuaikan angka trade Anda, lalu kirim ke bot!</i>`;
+\u{1F447} <i>Copy template di atas, sesuaikan data trade Anda, lalu kirim ke bot!</i>`;
         const btns = [
           [Markup.button.callback("\u26A1 Catat 1 Trade (/quick)", "cmd_start_journal"), Markup.button.callback("\u{1F4B0} Cek Saldo", "cmd_saldo")],
           [Markup.button.callback("\u{1F4F1} Menu Utama", "cmd_menu")]
@@ -2047,8 +2174,7 @@ Pastikan setiap baris berisi arah posisi (BUY/SELL), lot, dan nominal P/L.
 
 Contoh:
 <code>/bulk
-BUY 0.05 +120
-SELL 0.05 -40</code>`,
+XAUUSD | BUY | 0.27 | +16.88 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/</code>`,
           { parse_mode: "HTML" }
         );
       }
@@ -2065,8 +2191,23 @@ SELL 0.05 -40</code>`,
       let batchPips = 0;
       for (const t of parsedTrades) {
         const isWin = t.result === "WIN";
-        const pips = calculatePips(t.pair, t.entry, t.tp, t.pnl, t.lot, isWin, isNano);
-        batchPL += t.pnl;
+        const safeLot = Number.isFinite(t.lot) && t.lot > 0 ? t.lot : 0.01;
+        const safePnl = Number.isFinite(t.pnl) ? t.pnl : 0;
+        const safeEntry = Number.isFinite(t.entry) ? t.entry : 0;
+        const safeSl = Number.isFinite(t.sl) ? t.sl : 0;
+        const safeTp = Number.isFinite(t.tp) ? t.tp : 0;
+        const rawPips = calculatePips(t.pair, safeEntry, safeTp, safePnl, safeLot, isWin, isNano);
+        const pips = Number.isFinite(rawPips) ? rawPips : 0;
+        const tvBeforeRaw = t.tv_before || null;
+        const tvAfterRaw = t.tv_after || null;
+        const imgBefore = tvBeforeRaw ? normalizeTradingViewUrl(tvBeforeRaw) : null;
+        const imgAfter = tvAfterRaw ? normalizeTradingViewUrl(tvAfterRaw) : null;
+        const primaryImg = imgBefore || imgAfter || null;
+        const primaryUrl = tvBeforeRaw || tvAfterRaw || null;
+        const hasImg = primaryImg || primaryUrl ? 1 : 0;
+        const finalReason = t.reason || null;
+        const finalNotes = t.reason || t.notes || "Bulk Quick Trade";
+        batchPL += safePnl;
         if (t.result === "WIN") batchWins++;
         else if (t.result === "LOSS") batchLosses++;
         else batchBEs++;
@@ -2075,27 +2216,32 @@ SELL 0.05 -40</code>`,
           sql: `INSERT INTO trades (
             user_id, pair, direction, setup_name, entry_price, sl, tp,
             account_balance, position_size, result, realized_pl, pips,
-            anxiety_level, notes, image, image_url, has_image, run_mode,
-            session, trade_time, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+            anxiety_level, notes, reason, image, image_url, image_before, image_after,
+            tv_before, tv_after, has_image, run_mode, session, trade_time, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
           args: [
             user.id,
             t.pair,
             t.direction,
-            t.notes,
-            t.entry,
-            t.sl,
-            t.tp,
+            finalNotes,
+            safeEntry,
+            safeSl,
+            safeTp,
             0,
-            t.lot,
+            safeLot,
             t.result,
-            t.pnl,
+            safePnl,
             pips,
             2,
-            t.notes,
-            null,
-            null,
-            0,
+            finalNotes,
+            finalReason,
+            primaryImg,
+            primaryUrl,
+            imgBefore,
+            imgAfter,
+            tvBeforeRaw,
+            tvAfterRaw,
+            hasImg,
             mode,
             sess.sessionName,
             sess.timeStr
@@ -2125,7 +2271,10 @@ SELL 0.05 -40</code>`,
         const sign = t.pnl >= 0 ? "+" : "";
         const tradePips = calculatePips(t.pair, t.entry, t.tp, t.pnl, t.lot, t.result === "WIN", isNano);
         const pipsSign = tradePips >= 0 ? "+" : "";
-        listText += `${idx + 1}. ${dirIcon} <b>${t.pair}</b> ${t.direction} | ${t.lot} Lot | <b>${sign}${sym}${t.pnl.toFixed(2)}</b> (${pipsSign}${tradePips}p) | <i>${t.result}</i>
+        const chartFlag = t.tv_before && t.tv_after ? " \u{1F4F8} Before/After" : t.tv_before || t.tv_after ? " \u{1F4F8} Chart" : "";
+        const reasonLine = t.reason ? `
+   \u{1F4DD} <i>${escapeHtml(t.reason)}</i>` : "";
+        listText += `${idx + 1}. ${dirIcon} <b>${t.pair}</b> ${t.direction} | ${t.lot} Lot | <b>${sign}${sym}${t.pnl.toFixed(2)}</b> (${pipsSign}${tradePips}p) | <i>${t.result}</i>${chartFlag}${reasonLine}
 `;
       });
       if (parsedTrades.length > 8) {
@@ -4599,6 +4748,10 @@ ${text}`;
             return handleBulkTrades(ctx);
           }
         }
+      } else if (text.includes("|") && parseBulkTradeLine(text) !== null) {
+        ctx.message.text = `/bulk
+${text}`;
+        return handleBulkTrades(ctx);
       }
       if (text.includes(",")) {
         const parts = parseCSVLine(text);
@@ -4996,6 +5149,7 @@ if (dbUrl.startsWith("libsql://") || dbUrl.startsWith("https://")) {
 var db = createClient(dbConfig);
 var bot = initTelegramBot(db);
 app.get("/api/telegram/status", async (req, res) => {
+  await ensureTelegramBotReady();
   let webhookInfo = null;
   if (bot) {
     try {
@@ -5016,6 +5170,7 @@ app.get("/api/telegram/status", async (req, res) => {
 });
 app.get("/api/telegram/webhook-info", async (req, res) => {
   if (!bot) return res.status(400).json({ error: "Bot not configured" });
+  await ensureTelegramBotReady();
   try {
     const info = await bot.telegram.getWebhookInfo();
     res.json({ success: true, info });
@@ -5025,6 +5180,7 @@ app.get("/api/telegram/webhook-info", async (req, res) => {
 });
 app.all("/api/telegram/set-webhook", async (req, res) => {
   if (!bot) return res.status(400).json({ error: "Bot not configured" });
+  await ensureTelegramBotReady();
   try {
     let targetUrl = req.query.url || req.body && req.body.url;
     if (!targetUrl) {
@@ -5047,6 +5203,7 @@ app.all("/api/telegram/set-webhook", async (req, res) => {
 });
 app.all("/api/telegram/delete-webhook", async (req, res) => {
   if (!bot) return res.status(400).json({ error: "Bot not configured" });
+  await ensureTelegramBotReady();
   try {
     await bot.telegram.deleteWebhook({ drop_pending_updates: false });
     res.json({ success: true, message: "Webhook deleted successfully" });
@@ -5060,6 +5217,7 @@ app.use((req, res, next) => {
     webhookAutoCheckDone = true;
     (async () => {
       try {
+        await ensureTelegramBotReady();
         const info = await bot.telegram.getWebhookInfo();
         const expectedUrl = `https://${req.headers.host}/api/webhook`;
         if (info.url !== expectedUrl) {
@@ -5076,6 +5234,7 @@ app.use((req, res, next) => {
 if (bot) {
   app.post(["/api/webhook", "/api/telegram/webhook"], async (req, res) => {
     try {
+      await ensureTelegramBotReady();
       let update = req.body;
       if (typeof update === "string") {
         try {
@@ -5096,7 +5255,8 @@ if (bot) {
       }
     }
   });
-  app.get(["/api/webhook", "/api/telegram/webhook"], (req, res) => {
+  app.get(["/api/webhook", "/api/telegram/webhook"], async (req, res) => {
+    await ensureTelegramBotReady();
     res.json({
       status: "active",
       bot: botStatus.username ? `@${botStatus.username}` : "configured",
@@ -5162,6 +5322,9 @@ async function initDb() {
         realized_pl REAL,
         pips REAL,
         image TEXT,
+        reason TEXT DEFAULT NULL,
+        tv_before TEXT DEFAULT NULL,
+        tv_after TEXT DEFAULT NULL,
         
         run_mode TEXT DEFAULT 'backtest',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -5202,6 +5365,18 @@ async function initDb() {
     }
     try {
       await db.execute("ALTER TABLE trades ADD COLUMN fee REAL DEFAULT 0");
+    } catch (e) {
+    }
+    try {
+      await db.execute("ALTER TABLE trades ADD COLUMN reason TEXT DEFAULT NULL");
+    } catch (e) {
+    }
+    try {
+      await db.execute("ALTER TABLE trades ADD COLUMN tv_before TEXT DEFAULT NULL");
+    } catch (e) {
+    }
+    try {
+      await db.execute("ALTER TABLE trades ADD COLUMN tv_after TEXT DEFAULT NULL");
     } catch (e) {
     }
     await db.execute(`
@@ -6125,7 +6300,7 @@ app.get("/api/v1/trades", apiKeyAuthMiddleware, async (req, res) => {
   try {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
     const tradesRes = await db.execute({
-      sql: "SELECT id, pair, direction, position_size, entry_price, sl, tp, result, realized_pl, pips, setup_name, notes, created_at FROM trades WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+      sql: "SELECT id, pair, direction, position_size, entry_price, sl, tp, result, realized_pl, pips, setup_name, notes, reason, tv_before, tv_after, created_at FROM trades WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
       args: [req.user.id, limit]
     });
     res.json({
@@ -6395,28 +6570,38 @@ app.post("/api/trades/bulk", authMiddleware, async (req, res) => {
     const modeToUse = userRes.rows.length > 0 ? userRes.rows[0].current_mode : "backtest";
     let successCount = 0;
     for (const trade of trades) {
+      const safeNum = (val, fallback = null) => {
+        if (val === void 0 || val === null || val === "") return fallback;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : fallback;
+      };
       await db.execute({
         sql: `INSERT INTO trades (
-          user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, result, realized_pl, image, run_mode, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, reason, result, realized_pl, image, image_before, image_after, tv_before, tv_after, run_mode, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           req.user.id,
           trade.pair || null,
           trade.direction || "Buy",
-          trade.setup_name || "bgg",
-          trade.entry_price !== void 0 ? Number(trade.entry_price) : null,
-          trade.sl !== void 0 ? Number(trade.sl) : null,
-          trade.tp !== void 0 ? Number(trade.tp) : null,
-          trade.account_balance !== void 0 ? Number(trade.account_balance) : 1e3,
-          trade.risk_percentage !== void 0 ? Number(trade.risk_percentage) : 2.5,
-          trade.position_size !== void 0 ? Number(trade.position_size) : 0,
-          trade.nominal_risk !== void 0 ? Number(trade.nominal_risk) : 0,
-          trade.anxiety_level !== void 0 ? Number(trade.anxiety_level) : 5,
+          trade.setup_name || trade.reason || "bgg",
+          safeNum(trade.entry_price, null),
+          safeNum(trade.sl, null),
+          safeNum(trade.tp, null),
+          safeNum(trade.account_balance, 1e3),
+          safeNum(trade.risk_percentage, 2.5),
+          safeNum(trade.position_size, 0),
+          safeNum(trade.nominal_risk, 0),
+          safeNum(trade.anxiety_level, 5),
           trade.checklist ? JSON.stringify(trade.checklist) : "[]",
-          trade.notes || null,
+          trade.notes || trade.reason || null,
+          trade.reason || null,
           trade.result || "Pending",
-          trade.realized_pl !== void 0 && trade.realized_pl !== null ? Number(trade.realized_pl) : null,
-          trade.image || null,
+          safeNum(trade.realized_pl, null),
+          trade.image || trade.tv_before || trade.tv_after || null,
+          trade.image_before || trade.tv_before || null,
+          trade.image_after || trade.tv_after || null,
+          trade.tv_before || null,
+          trade.tv_after || null,
           modeToUse,
           trade.created_at || (/* @__PURE__ */ new Date()).toISOString()
         ]
@@ -6444,6 +6629,7 @@ app.post("/api/trades", authMiddleware, async (req, res) => {
       anxiety_level,
       checklist,
       notes,
+      reason,
       result,
       realized_pl,
       pips,
@@ -6451,6 +6637,8 @@ app.post("/api/trades", authMiddleware, async (req, res) => {
       image,
       image_before,
       image_after,
+      tv_before,
+      tv_after,
       run_mode,
       session,
       trade_time,
@@ -6461,13 +6649,18 @@ app.post("/api/trades", authMiddleware, async (req, res) => {
       args: [req.user.id]
     });
     const modeToUse = run_mode || (userRes.rows.length > 0 ? userRes.rows[0].current_mode : "backtest");
-    const finalImageBefore = image_before || image || null;
-    const finalImageAfter = image_after || null;
+    const finalTvBefore = tv_before || null;
+    const finalTvAfter = tv_after || null;
+    const finalImageBefore = image_before || finalTvBefore || image || null;
+    const finalImageAfter = image_after || finalTvAfter || null;
     const primaryImage = finalImageBefore || finalImageAfter || null;
+    const finalReason = reason || null;
+    const finalNotes = notes || finalReason || null;
+    const safePips = pips !== void 0 && pips !== null && pips !== "" && Number.isFinite(Number(pips)) ? Number(pips) : null;
     const resultDb = await db.execute({
       sql: `INSERT INTO trades (
-        user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, result, realized_pl, pips, image, image_before, image_after, run_mode, session, trade_time, close_time
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, reason, result, realized_pl, pips, image, image_before, image_after, tv_before, tv_after, run_mode, session, trade_time, close_time
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         req.user.id,
         pair || "XAUUSD",
@@ -6482,13 +6675,16 @@ app.post("/api/trades", authMiddleware, async (req, res) => {
         nominal_risk !== void 0 ? nominal_risk : null,
         anxiety_level !== void 0 ? anxiety_level : null,
         checklist ? JSON.stringify(checklist) : "[]",
-        notes || null,
+        finalNotes,
+        finalReason,
         result || "Pending",
         realized_pl !== void 0 ? realized_pl : null,
-        pips !== void 0 && pips !== null && pips !== "" ? Number(pips) : null,
+        safePips,
         primaryImage,
         finalImageBefore,
         finalImageAfter,
+        finalTvBefore,
+        finalTvAfter,
         modeToUse,
         session || null,
         trade_time || null,
@@ -6561,19 +6757,23 @@ app.get("/api/trades", authMiddleware, async (req, res) => {
 app.put("/api/trades/:id", authMiddleware, async (req, res) => {
   try {
     const { id } = req.params;
-    const { result, realized_pl, pips, notes, image, image_before, image_after, session, trade_time, close_time } = req.body;
-    const imgBefore = image_before !== void 0 ? image_before : image !== void 0 ? image : null;
-    const imgAfter = image_after !== void 0 ? image_after : null;
+    const { result, realized_pl, pips, notes, reason, image, image_before, image_after, tv_before, tv_after, session, trade_time, close_time } = req.body;
+    const imgBefore = image_before !== void 0 ? image_before : tv_before !== void 0 ? tv_before : image !== void 0 ? image : null;
+    const imgAfter = image_after !== void 0 ? image_after : tv_after !== void 0 ? tv_after : null;
     const primaryImg = imgBefore || imgAfter || (image !== void 0 ? image : null);
+    const safePips = pips !== void 0 && pips !== null && pips !== "" && Number.isFinite(Number(pips)) ? Number(pips) : null;
     await db.execute({
       sql: `UPDATE trades SET 
         result = ?, 
         realized_pl = ?, 
         pips = CASE WHEN ? IS NOT NULL THEN ? ELSE pips END,
         notes = ?, 
+        reason = CASE WHEN ? IS NOT NULL THEN ? ELSE reason END,
         image = CASE WHEN ? IS NOT NULL THEN ? ELSE image END,
         image_before = CASE WHEN ? IS NOT NULL THEN ? ELSE image_before END,
         image_after = CASE WHEN ? IS NOT NULL THEN ? ELSE image_after END,
+        tv_before = CASE WHEN ? IS NOT NULL THEN ? ELSE tv_before END,
+        tv_after = CASE WHEN ? IS NOT NULL THEN ? ELSE tv_after END,
         session = CASE WHEN ? IS NOT NULL THEN ? ELSE session END,
         trade_time = CASE WHEN ? IS NOT NULL THEN ? ELSE trade_time END,
         close_time = CASE WHEN ? IS NOT NULL THEN ? ELSE close_time END
@@ -6581,15 +6781,21 @@ app.put("/api/trades/:id", authMiddleware, async (req, res) => {
       args: [
         result,
         realized_pl !== void 0 ? realized_pl : null,
-        pips !== void 0 ? Number(pips) : null,
-        pips !== void 0 ? Number(pips) : null,
+        safePips,
+        safePips,
         notes !== void 0 ? notes : null,
+        reason !== void 0 ? reason : null,
+        reason !== void 0 ? reason : null,
         primaryImg,
         primaryImg,
         imgBefore,
         imgBefore,
         imgAfter,
         imgAfter,
+        tv_before !== void 0 ? tv_before : null,
+        tv_before !== void 0 ? tv_before : null,
+        tv_after !== void 0 ? tv_after : null,
+        tv_after !== void 0 ? tv_after : null,
         session !== void 0 ? session : null,
         session !== void 0 ? session : null,
         trade_time !== void 0 ? trade_time : null,

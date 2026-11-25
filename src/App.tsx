@@ -196,9 +196,9 @@ export default function App() {
 
   if (userLoading) {
     return (
-      <div className="bg-[#0D0D0D] min-h-screen flex items-center justify-center font-mono text-white">
+      <div className="bg-[#f8fafc] dark:bg-[#0a0a0a] min-h-screen flex items-center justify-center font-mono text-slate-900 dark:text-white">
         <div className="text-xs font-semibold tracking-wider flex items-center gap-2.5">
-          <div className="w-4 h-4 border-2 border-[#FF3333] border-t-transparent rounded-full animate-spin"></div>
+          <div className="w-4 h-4 border-2 border-[#ef4444] border-t-transparent rounded-full animate-spin"></div>
           <span>Memuat JURNALKU...</span>
         </div>
       </div>
@@ -206,7 +206,16 @@ export default function App() {
   }
 
   if (!user) {
-    return <Auth onLogin={setUser} />;
+    return (
+      <Auth
+        onLogin={setUser}
+        themeMode={themeMode}
+        onToggleTheme={(next) => {
+          setThemeMode(next);
+          applyTheme(next);
+        }}
+      />
+    );
   }
 
   // Calculate current equity

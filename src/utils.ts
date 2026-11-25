@@ -61,7 +61,7 @@ export const formatImageUrl = (url?: string | null): string => {
 
   // TradingView snapshot link (/x/...)
   if (trimmed.includes('tradingview.com/x/')) {
-    const id = trimmed.split('/x/')[1]?.replace(/[^a-zA-Z0-9]/g, '');
+    const id = trimmed.split('/x/')[1]?.split(/[/?#]/)[0]?.replace(/[^a-zA-Z0-9]/g, '');
     if (id) {
       const firstChar = id.charAt(0).toLowerCase();
       return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
@@ -71,7 +71,7 @@ export const formatImageUrl = (url?: string | null): string => {
   // Traders Casa snapshot or chart link
   if (trimmed.includes('traderscasa.com')) {
     if (trimmed.includes('/x/')) {
-      const id = trimmed.split('/x/')[1]?.replace(/[^a-zA-Z0-9]/g, '');
+      const id = trimmed.split('/x/')[1]?.split(/[/?#]/)[0]?.replace(/[^a-zA-Z0-9]/g, '');
       if (id) {
         const firstChar = id.charAt(0).toLowerCase();
         return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
@@ -80,6 +80,23 @@ export const formatImageUrl = (url?: string | null): string => {
     return trimmed;
   }
 
+  return trimmed;
+};
+
+export const isSafeExternalUrl = (url?: string | null): boolean => {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+export const getExternalChartUrl = (url?: string | null): string | null => {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!isSafeExternalUrl(trimmed)) return null;
   return trimmed;
 };
 

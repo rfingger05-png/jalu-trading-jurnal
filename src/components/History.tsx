@@ -14,11 +14,13 @@ import {
   X,
   Search,
   ExternalLink,
-  Edit3
+  Edit3,
+  Eye
 } from 'lucide-react';
 import { formatCurrency, formatImageUrl, authFetch, detectTradingSession, safeParseDate } from '../utils';
 import EditTradeModal from './EditTradeModal';
 import ImportTradesModal from './ImportTradesModal';
+import TradeDetailModal from './TradeDetailModal';
 import { classifyTradeOutcome, getOutcomeBadgeClasses, ClassifiedOutcome } from '../lib/tradeClassification';
 
 export default function History({ 
@@ -33,7 +35,7 @@ export default function History({
   onOpenGallery?: () => void;
 }) {
   const [editingTrade, setEditingTrade] = useState<Trade | null>(null);
-  const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [detailTrade, setDetailTrade] = useState<Trade | null>(null);
   const [confirmDeleteDate, setConfirmDeleteDate] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
   const [plDisplayMode, setPlDisplayMode] = useState<'nominal' | 'pips' | 'percent'>('nominal');
@@ -465,9 +467,22 @@ export default function History({
                           const sessName = trade.session || sessInfo.name;
                           const pipsVal = calculatePips(trade);
                           const pipsSign = pipsVal >= 0 ? '+' : '';
+                          const hasChart = Boolean(
+                            trade.tv_before ||
+                            trade.tv_after ||
+                            trade.image_before ||
+                            trade.image_after ||
+                            trade.image ||
+                            trade.image_url
+                          );
+                          const hasReasonOrChart = Boolean(hasChart || trade.reason || trade.notes);
 
                           return (
-                            <tr key={trade.id} className="hover:bg-slate-50/80 dark:hover:bg-zinc-800/40 transition-colors">
+                            <tr
+                              key={trade.id}
+                              onClick={() => setDetailTrade(trade)}
+                              className="hover:bg-slate-50/80 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                            >
                               
                               {/* Time & Session */}
                               <td className="px-4 py-3 whitespace-nowrap">
@@ -510,9 +525,12 @@ export default function History({
                                 {trade.position_size ? trade.position_size.toFixed(2) : '0.01'}
                               </td>
 
-                              {/* Setup */}
-                              <td className="px-4 py-3 text-slate-500 dark:text-zinc-400 max-w-[150px] truncate" title={trade.setup_name}>
-                                {trade.setup_name || 'Price Action'}
+                              {/* Setup / Alasan Entry */}
+                              <td
+                                className="px-4 py-3 text-slate-500 dark:text-zinc-400 max-w-[170px] truncate"
+                                title={trade.reason || trade.setup_name || trade.notes || ''}
+                              >
+                                {trade.reason || trade.setup_name || 'Price Action'}
                               </td>
 
                               {/* Pips */}
@@ -552,32 +570,46 @@ export default function History({
                                 </span>
                               </td>
 
-                              {/* Chart Screenshot */}
-                              <td className="px-4 py-3 text-center">
-                                {(trade.image || trade.image_url) ? (
-                                  <button 
-                                    onClick={() => setPreviewImage(formatImageUrl(trade.image || trade.image_url))}
-                                    className="p-1 rounded text-red-600 hover:text-red-700 dark:text-red-500 dark:hover:text-red-400 transition-colors cursor-pointer inline-flex items-center gap-1"
-                                    title="Lihat Screenshot Chart"
-                                  >
-                                    <ImageIcon size={14} />
-                                  </button>
-                                ) : (
-                                  <label className="cursor-pointer text-slate-300 dark:text-zinc-600 hover:text-slate-700 dark:hover:text-white transition-colors" title="Upload Foto Chart">
-                                    <Camera size={14} />
-                                    <input 
-                                      type="file" 
-                                      accept="image/*" 
-                                      className="hidden" 
-                                      onChange={(e) => handleImageUpload(trade, e)} 
-                                    />
-                                  </label>
-                                )}
+                              {/* Detail & Chart Screenshot Indicator */}
+                              <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                                <div className="inline-flex items-center justify-center gap-1.5">
+                                  {hasReasonOrChart && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDetailTrade(trade)}
+                                      className={cn(
+                                        "p-1 rounded transition-colors cursor-pointer inline-flex items-center gap-1",
+                                        hasChart
+                                          ? "text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 bg-red-50 dark:bg-red-950/40"
+                                          : "text-slate-600 hover:text-slate-900 dark:text-zinc-300 dark:hover:text-white bg-slate-100 dark:bg-zinc-800"
+                                      )}
+                                      title="Lihat Alasan Entry & Galeri Before-After"
+                                    >
+                                      <Eye size={14} />
+                                      {hasChart && <Camera size={12} />}
+                                    </button>
+                                  )}
+                                  {!hasChart && (
+                                    <label
+                                      className="cursor-pointer p-1 text-slate-300 dark:text-zinc-600 hover:text-slate-700 dark:hover:text-white transition-colors"
+                                      title="Upload Foto Chart"
+                                    >
+                                      <Camera size={14} />
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={(e) => handleImageUpload(trade, e)}
+                                      />
+                                    </label>
+                                  )}
+                                </div>
                               </td>
 
                               {/* Edit Action Button */}
-                              <td className="px-4 py-3 text-center">
+                              <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
                                 <button
+                                  type="button"
                                   onClick={() => setEditingTrade(trade)}
                                   className="p-1 rounded text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
                                   title="Edit Trade Log"
@@ -612,26 +644,14 @@ export default function History({
         />
       )}
 
-      {/* Screenshot Preview Modal */}
-      {previewImage && (
-        <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
-          onClick={() => setPreviewImage(null)}
-        >
-          <div className="relative max-w-4xl max-h-[90vh] bg-white dark:bg-zinc-900 p-2.5 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-2xl">
-            <button
-              onClick={() => setPreviewImage(null)}
-              className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-red-600 hover:bg-red-700 dark:bg-red-500 dark:hover:bg-red-600 text-white flex items-center justify-center cursor-pointer shadow-lg transition-colors"
-            >
-              <X size={16} />
-            </button>
-            <img 
-              src={previewImage} 
-              alt="Trade Chart Screenshot" 
-              className="max-h-[85vh] w-auto rounded-xl object-contain"
-            />
-          </div>
-        </div>
+      {/* Trade Detail & Before-After Gallery Modal */}
+      {detailTrade && (
+        <TradeDetailModal
+          trade={detailTrade}
+          user={user}
+          onClose={() => setDetailTrade(null)}
+          onEdit={(t) => setEditingTrade(t)}
+        />
       )}
 
       {/* Import Modal */}

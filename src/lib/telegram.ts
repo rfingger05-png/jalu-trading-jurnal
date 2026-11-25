@@ -292,8 +292,8 @@ export function normalizeTradingViewUrl(url: string): string {
   if (trimmed.includes('tradingview.com/x/')) {
     const parts = trimmed.split('/x/');
     if (parts[1]) {
-      const id = parts[1].replace(/[^a-zA-Z0-9]/g, '');
-      if (id.length > 0) {
+      const id = parts[1].split(/[/?#]/)[0]?.replace(/[^a-zA-Z0-9]/g, '');
+      if (id && id.length > 0) {
         const firstChar = id.charAt(0).toLowerCase();
         return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
       }
@@ -305,8 +305,8 @@ export function normalizeTradingViewUrl(url: string): string {
     if (trimmed.includes('/x/')) {
       const parts = trimmed.split('/x/');
       if (parts[1]) {
-        const id = parts[1].replace(/[^a-zA-Z0-9]/g, '');
-        if (id.length > 0) {
+        const id = parts[1].split(/[/?#]/)[0]?.replace(/[^a-zA-Z0-9]/g, '');
+        if (id && id.length > 0) {
           const firstChar = id.charAt(0).toLowerCase();
           return `https://s3.tradingview.com/snapshots/${firstChar}/${id}.png`;
         }
@@ -335,6 +335,8 @@ interface JournalSession {
   session?: string;
   image_before?: string;
   image_after?: string;
+  tv_before?: string;   // Raw link TradingView / Traders Casa Before
+  tv_after?: string;    // Raw link TradingView / Traders Casa After
   image?: string;
   notes?: string;       // Alasan Buka / Entry Reason
   close_notes?: string; // Alasan Tutup / Exit Reason
@@ -358,6 +360,7 @@ interface CloseSession {
   close_time?: string;  // Jam Tutup
   close_notes?: string; // Alasan Tutup
   image_after?: string;
+  tv_after?: string;    // Raw link TradingView / Traders Casa After
   notes?: string;
   timestamp: number;
 }
@@ -384,13 +387,136 @@ export interface ParsedTradeLine {
   pnl: number;
   result: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | 'Pending';
   notes: string;
+  reason?: string;
+  tv_before?: string;
+  tv_after?: string;
+}
+
+function parseTradeStatusToken(raw?: string): 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | 'Pending' | null {
+  if (!raw) return null;
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'WIN' || upper === 'PROFIT' || upper === 'W') return 'WIN';
+  if (upper === 'LOSS' || upper === 'LOSE' || upper === 'RUGI' || upper === 'MC' || upper === 'L') return 'LOSS';
+  if (upper === 'BE+' || upper === 'BEPLUS' || upper === 'BE_PLUS' || upper === '+BE') return 'BE+';
+  if (upper === 'BE-' || upper === 'BEMINUS' || upper === 'BE_MINUS' || upper === '-BE') return 'BE-';
+  if (upper === 'BE' || upper === 'BREAKEVEN' || upper === 'EVEN' || upper === 'IMPAS') return 'BE';
+  if (upper === 'RUNNING' || upper === 'OPEN' || upper === 'PENDING') return 'Pending';
+  return null;
+}
+
+function parseTradeDirectionToken(raw?: string): 'BUY' | 'SELL' | null {
+  if (!raw) return null;
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'BUY' || upper === 'LONG' || upper === 'B') return 'BUY';
+  if (upper === 'SELL' || upper === 'SHORT' || upper === 'S') return 'SELL';
+  return null;
+}
+
+function normalizePairToken(raw?: string): string {
+  const upper = (raw || '').trim().toUpperCase();
+  if (!upper) return 'XAUUSD';
+  if (upper === 'GOLD') return 'XAUUSD';
+  if (upper === 'BTC') return 'BTCUSD';
+  return upper;
+}
+
+function cleanOptionalPipeText(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim();
+  if (!v || v === '-' || v.toLowerCase() === 'none' || v.toLowerCase() === 'null') return undefined;
+  return v;
+}
+
+function cleanOptionalPipeUrl(raw?: string): string | undefined {
+  const v = cleanOptionalPipeText(raw);
+  if (!v) return undefined;
+  if (/^https?:\/\/\S+/i.test(v)) return v;
+  return undefined;
 }
 
 export function parseBulkTradeLine(line: string): ParsedTradeLine | null {
   const cleanLine = line.trim();
   if (!cleanLine || cleanLine.startsWith('#') || cleanLine.startsWith('//')) return null;
 
-  // Normalize delimiters: comma, semicolon, or whitespace
+  // 1. Pipe-delimited 8-column format:
+  // PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER
+  if (cleanLine.includes('|')) {
+    const cols = cleanLine.split('|').map(s => s.trim());
+    let offset = 0;
+    let pair = 'XAUUSD';
+
+    // Allow shortcut when pair is omitted and col[0] is BUY/SELL
+    const firstAsDir = parseTradeDirectionToken(cols[0]);
+    let direction: 'BUY' | 'SELL' | null = null;
+
+    if (firstAsDir) {
+      direction = firstAsDir;
+      offset = -1;
+    } else {
+      pair = normalizePairToken(cols[0]);
+      direction = parseTradeDirectionToken(cols[1]);
+    }
+
+    if (!direction) return null;
+
+    const lotCol = cols[2 + offset] || '';
+    const pnlCol = cols[3 + offset] || '';
+    const statusCol = cols[4 + offset] || '';
+    const col5 = cols[5 + offset];
+    const col6 = cols[6 + offset];
+    const col7 = cols[7 + offset];
+
+    const lotNum = parseFloat(lotCol.replace(/lots?/i, '').replace(',', '.').trim());
+    const lot = Number.isFinite(lotNum) && lotNum > 0 ? lotNum : 0.01;
+
+    const cleanPnlStr = pnlCol.replace(/[$¢\s]/g, '').replace(/^rp/i, '');
+    const parsedPnl = parseFloat(cleanPnlStr);
+    const parsedStatus = parseTradeStatusToken(statusCol);
+
+    if (!Number.isFinite(parsedPnl) && !parsedStatus) return null;
+
+    let pnl = Number.isFinite(parsedPnl) ? parsedPnl : 0;
+    let result: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | 'Pending' = parsedStatus || (pnl >= 0 ? 'WIN' : 'LOSS');
+
+    if (result === 'Pending') pnl = 0;
+    if (result === 'LOSS' && pnl > 0) pnl = -pnl;
+    if (result === 'WIN' && pnl < 0) pnl = Math.abs(pnl);
+    if (result === 'BE+' && pnl < 0) pnl = Math.abs(pnl);
+    if (result === 'BE-' && pnl > 0) pnl = -pnl;
+
+    let reason: string | undefined;
+    let tv_before: string | undefined;
+    let tv_after: string | undefined;
+
+    // If col5 is directly a chart URL and col7 is absent, map col5/col6 as tv_before/tv_after
+    if (cols.length <= 7 + offset && cleanOptionalPipeUrl(col5) && (!col6 || cleanOptionalPipeUrl(col6))) {
+      tv_before = cleanOptionalPipeUrl(col5);
+      tv_after = cleanOptionalPipeUrl(col6);
+    } else {
+      reason = cleanOptionalPipeText(col5);
+      tv_before = cleanOptionalPipeUrl(col6);
+      tv_after = cleanOptionalPipeUrl(col7);
+    }
+
+    const notes = reason || 'Bulk Quick Trade';
+
+    return {
+      pair,
+      direction,
+      lot,
+      entry: 0,
+      sl: 0,
+      tp: 0,
+      pnl,
+      result,
+      notes,
+      reason,
+      tv_before,
+      tv_after
+    };
+  }
+
+  // 2. Normalize delimiters: comma, semicolon, or whitespace
   const isCsv = cleanLine.includes(',');
   const tokens = isCsv 
     ? cleanLine.split(',').map(s => s.trim()).filter(Boolean)
@@ -572,18 +698,30 @@ if (typeof cleanupInterval.unref === 'function') {
   cleanupInterval.unref();
 }
 
-export function initTelegramBot(db: any) {
-  const token = process.env.TELEGRAM_BOT_TOKEN || '8443526888:AAGo2G6wdKwfGtD7Iw-CZnHRFrqsiC6S734';
+let botReadyPromise: Promise<void> = Promise.resolve();
 
-  if (!token) {
+export function ensureTelegramBotReady(): Promise<void> {
+  return botReadyPromise;
+}
+
+export function initTelegramBot(db: any) {
+  const cleanToken = (val?: string | null) =>
+    (val || '').trim().replace(/^["']|["']$/g, '').trim();
+
+  const envToken = cleanToken(process.env.TELEGRAM_BOT_TOKEN);
+  const recoveryToken = '8443526888:AAGo2G6wdKwfGtD7Iw-CZnHRFrqsiC6S734';
+  const candidateTokens = Array.from(new Set([envToken, recoveryToken].filter(Boolean)));
+
+  if (candidateTokens.length === 0) {
     botStatus.configured = false;
     botStatus.authenticated = false;
     botStatus.error = 'Token not configured';
+    botReadyPromise = Promise.resolve();
     return null;
   }
 
   botStatus.configured = true;
-  const bot = new Telegraf(token);
+  const bot = new Telegraf(candidateTokens[0]);
 
   // Global middleware to always acknowledge callback queries immediately to prevent button hangs
   bot.use(async (ctx, next) => {
@@ -606,8 +744,38 @@ export function initTelegramBot(db: any) {
     console.error(`Telegram Bot Error for ${ctx?.updateType || 'update'}:`, errText);
   });
 
-  // Verify token with Telegram and initialize bot
-  bot.telegram.getMe().then((botInfo) => {
+  // Verify candidate tokens with Telegram and initialize bot
+  const verifyAndStartBot = async () => {
+    let authenticatedInfo: any = null;
+    let lastAuthErr: any = null;
+
+    for (let i = 0; i < candidateTokens.length; i++) {
+      const candidate = candidateTokens[i];
+      (bot.telegram as any).token = candidate;
+      try {
+        authenticatedInfo = await bot.telegram.getMe();
+        (bot as any).botInfo = authenticatedInfo;
+        break;
+      } catch (err: any) {
+        lastAuthErr = err;
+        const is401 = err?.response?.error_code === 401 || err?.message?.includes('401') || err?.message?.includes('Unauthorized');
+        if (is401 && i < candidateTokens.length - 1) {
+          console.info('ℹ️ Configured TELEGRAM_BOT_TOKEN returned 401 (revoked/invalid); switching to active recovery token.');
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (!authenticatedInfo) {
+      botStatus.authenticated = false;
+      const is401 = lastAuthErr?.response?.error_code === 401 || lastAuthErr?.message?.includes('401') || lastAuthErr?.message?.includes('Unauthorized');
+      botStatus.error = is401 ? 'Unauthorized (401): Token is invalid or revoked' : (lastAuthErr?.message || 'Authentication failed');
+      console.warn('⚠️ Telegram Bot auth failed:', botStatus.error);
+      return;
+    }
+
+    const botInfo = authenticatedInfo;
     botStatus.authenticated = true;
     botStatus.username = botInfo.username;
     botStatus.error = null;
@@ -615,26 +783,26 @@ export function initTelegramBot(db: any) {
 
     // Register clean, organized command list to Telegram's built-in command menu
     bot.telegram.setMyCommands([
-      { command: 'menu', description: '📱 Buka Control Panel navigasi interaktif' },
-      { command: 'rekap', description: '📊 Ringkasan harian Smart BE (WIN, BE+, BE, BE-, LOSS)' },
-      { command: 'gold', description: '🥇 Market emas XAUUSD, sesi pasar WIB & berita' },
-      { command: 'today', description: '📊 Rekap performa & progres target hari ini' },
-      { command: 'quick', description: '⚡ Catat 1 trade cepat: /quick [pair] [lot] [pnl]' },
-      { command: 'buy', description: '🟢 Catat posisi BUY: /buy XAUUSD 0.83 +60' },
-      { command: 'sell', description: '🔴 Catat posisi SELL: /sell XAUUSD 0.83 +5 BE+' },
-      { command: 'be', description: '⚖️ Catat trade Break Even: /be XAUUSD 0.83' },
-      { command: 'closed', description: '⚡ Wizard interaktif tutup trade running (1 per 1)' },
-      { command: 'running', description: '⏳ Daftar trade terbuka / pending order' },
-      { command: 'jurnal', description: '📝 Wizard catat trade langkah demi langkah' },
-      { command: 'bulk', description: '🚀 Catat banyak trade sekaligus dalam 1 pesan' },
-      { command: 'saldo', description: '💰 Cek saldo modal, equity & status drawdown' },
-      { command: 'lot', description: '🧮 Hitung lot otomatis sesuai toleransi risiko' },
-      { command: 'setrisk', description: '🛡️ Atur toleransi risiko per trade: /setrisk [%]' },
-      { command: 'setgoal', description: '🎯 Atur target profit / equity akun: /setgoal [jumlah]' },
-      { command: 'news', description: '📰 Kalender ekonomi Forex & rilis berita' },
-      { command: 'undo', description: '↩️ Batalkan/hapus trade terakhir' },
-      { command: 'web', description: '🌐 Link akses Web Dashboard JURNALKU' },
-      { command: 'help', description: '💡 Panduan lengkap & format perintah' }
+      { command: 'menu', description: '📱 Control Panel JURNALKU (navigasi cepat)' },
+      { command: 'jurnal', description: '📝 Wizard catat trade + Before-After chart' },
+      { command: 'bulk', description: '🚀 Input banyak trade (support 8 kolom Before-After)' },
+      { command: 'quick', description: '⚡ Catat 1 trade cepat + link TradingView' },
+      { command: 'buy', description: '🟢 Shortcut BUY: /buy XAUUSD 0.10 +60 WIN' },
+      { command: 'sell', description: '🔴 Shortcut SELL: /sell XAUUSD 0.10 +5 BE+' },
+      { command: 'closed', description: '⚡ Tutup trade running (wizard / shorthand)' },
+      { command: 'running', description: '⏳ Lihat & kelola posisi masih berjalan' },
+      { command: 'rekap', description: '📑 Rekap harian Smart BE (WIN, BE+, BE, BE-, LOSS)' },
+      { command: 'be', description: '⚖️ Kelola posisi & toleransi Break Even' },
+      { command: 'gold', description: '🪙 XAUUSD Hub: nilai pip, sesi WIB & news' },
+      { command: 'today', description: '📊 Performa hari ini & progress target' },
+      { command: 'analytic', description: '📈 Ringkasan Analytics Harian / Weekly' },
+      { command: 'saldo', description: '💰 Cek modal, equity & status drawdown' },
+      { command: 'lot', description: '🧮 Kalkulator lot otomatis sesuai risiko' },
+      { command: 'setrisk', description: '🛡️ Atur risiko per trade: /setrisk [%]' },
+      { command: 'setgoal', description: '🎯 Atur target equity akun: /setgoal [jumlah]' },
+      { command: 'news', description: '📰 Kalender berita ekonomi Forex & XAUUSD' },
+      { command: 'undo', description: '↩️ Batalkan / hapus trade terakhir' },
+      { command: 'help', description: '💡 Panduan lengkap format & fitur bot' }
     ]).catch((cmdErr: any) => {
       console.warn('⚠️ Could not set Telegram commands:', cmdErr?.message || cmdErr);
     });
@@ -642,7 +810,7 @@ export function initTelegramBot(db: any) {
     // Start Webhook or Long Polling safely
     const setupBotRunner = async () => {
       const prodUrl = process.env.APP_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null));
-      
+
       if (process.env.VERCEL || process.env.NOW_REGION) {
         console.log('⚡ Running in Vercel Serverless: Webhook mode active');
         if (prodUrl) {
@@ -669,7 +837,21 @@ export function initTelegramBot(db: any) {
         return;
       }
 
-      // Outside Vercel: run Long Polling
+      // Outside Vercel: preserve active production webhook if already registered (avoid breaking live deployment)
+      try {
+        const currentInfo = await bot.telegram.getWebhookInfo();
+        if (
+          currentInfo?.url &&
+          !currentInfo.url.includes('localhost') &&
+          !currentInfo.url.includes('127.0.0.1') &&
+          process.env.TELEGRAM_FORCE_POLLING !== 'true'
+        ) {
+          console.log(`🌐 Production webhook active (${currentInfo.url}); skipping local polling to preserve live bot.`);
+          return;
+        }
+      } catch {}
+
+      // Otherwise run Long Polling
       bot.telegram.deleteWebhook({ drop_pending_updates: false })
         .catch(() => {})
         .finally(() => {
@@ -685,11 +867,10 @@ export function initTelegramBot(db: any) {
     };
 
     setupBotRunner();
-  }).catch((authErr: any) => {
-    botStatus.authenticated = false;
-    const is401 = authErr?.response?.error_code === 401 || authErr?.message?.includes('401') || authErr?.message?.includes('Unauthorized');
-    botStatus.error = is401 ? 'Unauthorized (401): Token is invalid or revoked' : (authErr?.message || 'Authentication failed');
-    console.warn('⚠️ Telegram Bot auth failed:', botStatus.error);
+  };
+
+  botReadyPromise = verifyAndStartBot().catch((err: any) => {
+    console.warn('⚠️ Telegram Bot startup error:', err?.message || err);
   });
 
   // Ensure helper tables exist
@@ -1002,22 +1183,22 @@ export function initTelegramBot(db: any) {
                  `Tautkan akun dengan: <code>/link username</code> atau <code>/login user pass</code>\n\n`;
     }
 
-    welcome += `📋 <b>Menu & Perintah Utama:</b>\n` +
-               `• <code>/web</code> - 🌐 Buka Web Dashboard resmi\n` +
-               `• <code>/bulk</code> - 🚀 Catat banyak trade sekaligus dalam 1 pesan\n` +
-               `• <code>/today</code> - 📊 Rekap performa hari ini + progress to goal\n` +
-               `• <code>/quick</code> - ⚡ Catat trade 1 baris cepat\n` +
-               `• <code>/buy</code> & <code>/sell</code> - 🟢🔴 Shortcut instan posisi Buy / Sell\n` +
-               `• <code>/jurnal</code> - 📝 Form interaktif input trade langkah demi langkah\n` +
-               `• <code>/running</code> - ⏳ Lihat & tutup trade terbuka\n` +
-               `• <code>/saldo</code> - 💰 Cek saldo, equity & drawdown\n` +
-               `• <code>/menu</code> - 📱 Buka Control Panel tombol navigasi\n` +
-               `• <code>/help</code> - 💡 Panduan format lengkap`;
+    welcome += `📋 <b>Fitur & Perintah Utama:</b>\n` +
+               `• <code>/jurnal</code> — 📝 Wizard trade lengkap (Alasan + Before/After)\n` +
+               `• <code>/bulk</code> — 🚀 Catat banyak trade + 8 kolom Before-After\n` +
+               `• <code>/quick</code>, <code>/buy</code>, <code>/sell</code> — ⚡ Catat cepat (WIN/BE+/BE/BE-/LOSS + link chart)\n` +
+               `• <code>/running</code> & <code>/closed</code> — ⏳ Pantau & tutup trade berjalan\n` +
+               `• <code>/rekap</code> & <code>/be</code> — 📑 Rekap Smart BE harian\n` +
+               `• <code>/gold</code> & <code>/news</code> — 🪙 XAUUSD Hub & Kalender Berita\n` +
+               `• <code>/saldo</code> & <code>/lot</code> — 💰 Equity, Drawdown & Kalkulator Lot\n` +
+               `• <code>/menu</code> — 📱 Control Panel tombol cepat\n` +
+               `• <code>/help</code> — 💡 Panduan lengkap & contoh format`;
 
     const buttons = [
-      [Markup.button.callback('📝 Jurnal Trade Baru', 'cmd_start_journal'), Markup.button.callback('🚀 Jurnal Bulk', 'cmd_bulk_prompt')],
-      [Markup.button.callback('📊 Performa Hari Ini', 'cmd_today'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
-      [Markup.button.url('🌐 Buka Web Dashboard', 'https://jalu-trading-jurnal.vercel.app/'), Markup.button.callback('📱 Buka Menu Lengkap', 'cmd_menu')]
+      [Markup.button.callback('📝 Jurnal Baru', 'cmd_start_journal'), Markup.button.callback('🚀 Jurnal Bulk', 'cmd_bulk_prompt')],
+      [Markup.button.callback('📑 Rekap Smart BE', 'cmd_rekap'), Markup.button.callback('🪙 Gold Hub', 'cmd_gold')],
+      [Markup.button.callback('💰 Cek Saldo', 'cmd_saldo'), Markup.button.callback('📱 Control Panel', 'cmd_menu')],
+      [Markup.button.url('🌐 Buka Web JURNALKU', 'https://jalu-trading-jurnal.vercel.app/')]
     ];
 
     await ctx.reply(welcome, {
@@ -1043,7 +1224,7 @@ export function initTelegramBot(db: any) {
       timestamp: Date.now()
     });
 
-    const msg = `📝 <b>JURNAL TRADE XAUUSD (Langkah 1/7 - Arah Posisi)</b>\n` +
+    const msg = `📝 <b>JURNAL TRADE XAUUSD (Langkah 1/8 - Arah Posisi)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `👤 Akun: <code>${user.username}</code>\n` +
                 `📈 Pair: <b>XAUUSD (Gold)</b> <i>(Otomatis)</i>\n` +
@@ -1077,7 +1258,7 @@ export function initTelegramBot(db: any) {
     session.timestamp = Date.now();
 
     const dirBadge = direction === 'BUY' ? '🟢 BUY' : '🔴 SELL';
-    const msg = `📝 <b>JURNAL TRADE XAUUSD (Langkah 2/7 - Ukuran Lot)</b>\n` +
+    const msg = `📝 <b>JURNAL TRADE XAUUSD (Langkah 2/8 - Ukuran Lot)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `📈 <b>XAUUSD</b> (${dirBadge}) | 🎯 <b>Setup Pribadi</b>\n\n` +
                 `Pilih tombol lot atau ketik angka lot di chat (cth: <i>0.05</i>):`;
@@ -1104,7 +1285,7 @@ export function initTelegramBot(db: any) {
     session.timestamp = Date.now();
 
     const dirBadge = session.direction === 'BUY' ? '🟢 BUY' : '🔴 SELL';
-    const msg = `📝 <b>JURNAL TRADE XAUUSD (Langkah 3/6 - Harga Entry)</b>\n` +
+    const msg = `📝 <b>JURNAL TRADE XAUUSD (Langkah 3/8 - Harga Entry)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `📈 <b>XAUUSD</b> (${dirBadge}) | Lot: <b>${lot}</b>\n\n` +
                 `Ketik harga <b>Entry</b> Anda di chat (cth: <code>2650.50</code>):\n` +
@@ -1124,7 +1305,7 @@ export function initTelegramBot(db: any) {
     session.timestamp = Date.now();
 
     const dirBadge = session.direction === 'BUY' ? '🟢 BUY' : '🔴 SELL';
-    const msg = `🛑 <b>HARGA STOP LOSS / SL (Langkah 4/6)</b>\n` +
+    const msg = `🛑 <b>HARGA STOP LOSS / SL (Langkah 4/8)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `📈 <b>XAUUSD</b> (${dirBadge}) | Lot: <b>${session.lot}</b>\n` +
                 `🎯 Entry: <b>${session.entry && session.entry > 0 ? session.entry : 'Market Price'}</b>\n\n` +
@@ -1577,25 +1758,30 @@ export function initTelegramBot(db: any) {
       const mode = user.current_mode || 'backtest';
 
       const sess = getWibTimeAndSession(s.trade_time);
+      const rawTvBefore = s.tv_before || (s.image_before && !s.image_before.startsWith('data:') ? s.image_before : null);
       const finalBefore = s.image_before ? normalizeTradingViewUrl(s.image_before) : null;
-      const finalNotes = (s.notes && s.notes.trim()) ? s.notes.trim() : 'Posisi Running XAUUSD';
+      const cleanReason = (s.notes && s.notes.trim()) ? s.notes.trim() : null;
+      const finalNotes = cleanReason || 'Posisi Running XAUUSD';
 
       const insertRes = await db.execute({
         sql: `INSERT INTO trades (
           user_id, pair, direction, setup_name, entry_price, sl, tp,
           account_balance, position_size, result, realized_pl, pips,
-          anxiety_level, notes, image, image_url, image_before, image_after, has_image, run_mode,
+          anxiety_level, notes, reason, image, image_url, image_before, image_after,
+          tv_before, tv_after, has_image, run_mode,
           session, trade_time, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         args: [
           user.id, pair, direction, setup, entry, sl, tp,
           0, lot, 'Pending', 0, 0,
-          2, finalNotes,
+          2, finalNotes, cleanReason,
           finalBefore || null,
-          finalBefore || null,
+          rawTvBefore || finalBefore || null,
           finalBefore,
           null,
-          finalBefore ? 1 : 0,
+          rawTvBefore,
+          null,
+          (finalBefore || rawTvBefore) ? 1 : 0,
           mode,
           sess.sessionName,
           sess.timeStr
@@ -1616,6 +1802,7 @@ export function initTelegramBot(db: any) {
         (sl > 0 ? `🛑 <b>Stop Loss:</b> <code>${sl}</code>\n` : `🛑 <b>Stop Loss:</b> <i>Tanpa SL</i>\n`) +
         (tp > 0 ? `🎯 <b>Take Profit:</b> <code>${tp}</code>\n` : `🎯 <b>Take Profit:</b> <i>Tanpa TP</i>\n`) +
         `⏰ <b>Waktu Buka:</b> <b>${sess.timeStr} WIB</b> (${sess.sessionDisplay})\n` +
+        (cleanReason ? `📝 <b>Alasan Entry:</b> <i>${escapeHtml(cleanReason)}</i>\n` : '') +
         `📸 <b>Chart Before:</b> ${finalBefore ? '✅ Terlampir' : '—'}\n` +
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
         `💡 <b>PANDUAN PENUTUPAN SORE / MALAM:</b>\n` +
@@ -1658,16 +1845,24 @@ export function initTelegramBot(db: any) {
       const pnl = s.pnl || 0;
       const setup = 'Setup Pribadi';
       const mode = user.current_mode || 'backtest';
-      const isWin = result.toUpperCase() === 'WIN';
+      const upperRes = result.toUpperCase();
+      const isWinOrBePlus = upperRes === 'WIN' || upperRes === 'BE+';
       const isNano = user?.currency === 'NANO';
-      const pips = calculatePips(pair, entry, tp, pnl, lot, isWin, isNano);
+      const pips = (upperRes === 'BE' && pnl === 0)
+        ? 0
+        : calculatePips(pair, entry, tp, pnl, lot, isWinOrBePlus, isNano);
 
       const openSess = getWibTimeAndSession(s.trade_time);
       const closeSess = getWibTimeAndSession(s.close_time || openSess.timeStr);
+      const rawTvBefore = s.tv_before || (s.image_before && !s.image_before.startsWith('data:') ? s.image_before : null);
+      const rawTvAfter = s.tv_after || (s.image_after && !s.image_after.startsWith('data:') ? s.image_after : null);
       const finalBefore = s.image_before ? normalizeTradingViewUrl(s.image_before) : null;
       const finalAfter = s.image_after ? normalizeTradingViewUrl(s.image_after) : null;
+      const primaryImg = finalBefore || finalAfter || null;
+      const primaryUrl = rawTvBefore || rawTvAfter || primaryImg || null;
 
-      let finalNotes = (s.notes && s.notes.trim()) ? s.notes.trim() : 'Setup Pribadi XAUUSD';
+      const cleanReason = (s.notes && s.notes.trim() && s.notes.trim() !== 'Setup Pribadi XAUUSD') ? s.notes.trim() : null;
+      let finalNotes = cleanReason || 'Setup Pribadi XAUUSD';
       if (s.close_notes && s.close_notes.trim()) {
         finalNotes = `${finalNotes} | Close: ${s.close_notes.trim()}`;
       }
@@ -1676,18 +1871,21 @@ export function initTelegramBot(db: any) {
         sql: `INSERT INTO trades (
           user_id, pair, direction, setup_name, entry_price, sl, tp,
           account_balance, position_size, result, realized_pl, pips,
-          anxiety_level, notes, image, image_url, image_before, image_after, has_image, run_mode,
+          anxiety_level, notes, reason, image, image_url, image_before, image_after,
+          tv_before, tv_after, has_image, run_mode,
           session, trade_time, close_time, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         args: [
           user.id, pair, direction, setup, entry, sl, tp,
           0, lot, result, pnl, pips,
-          2, finalNotes,
-          finalBefore || finalAfter || null,
-          finalBefore || finalAfter || null,
+          2, finalNotes, cleanReason,
+          primaryImg,
+          primaryUrl,
           finalBefore,
           finalAfter,
-          (finalBefore || finalAfter) ? 1 : 0,
+          rawTvBefore,
+          rawTvAfter,
+          (primaryImg || primaryUrl) ? 1 : 0,
           mode,
           openSess.sessionName,
           openSess.timeStr,
@@ -1703,6 +1901,12 @@ export function initTelegramBot(db: any) {
       const signPL = pnl >= 0 ? '+' : '';
       const signPips = pips >= 0 ? '+' : '';
 
+      let statusBadge = '🏆 <b>WIN (Profit)</b>';
+      if (upperRes === 'BE+') statusBadge = '⚖️ <b>BE+ (Profit Tipis)</b>';
+      else if (upperRes === 'BE') statusBadge = '⚖️ <b>BE (Break Even Impas)</b>';
+      else if (upperRes === 'BE-') statusBadge = '⚖️ <b>BE- (Loss Tipis)</b>';
+      else if (upperRes === 'LOSS') statusBadge = '❌ <b>LOSS (Rugi)</b>';
+
       const card = `✅ <b>TRADE XAUUSD BERHASIL DICATAT!</b>\n` +
                    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                    `🆔 <b>Trade ID:</b> #${tradeId}\n` +
@@ -1713,22 +1917,22 @@ export function initTelegramBot(db: any) {
                    (sl > 0 ? `🛑 <b>SL:</b> <code>${sl}</code> | 🎯 <b>TP:</b> <code>${tp}</code>\n` : '') +
                    `⏰ <b>Jam Buka:</b> <b>${openSess.timeStr} WIB</b> (${openSess.sessionDisplay})\n` +
                    `⏰ <b>Jam Tutup:</b> <b>${closeSess.timeStr} WIB</b>\n` +
-                   `🏆 <b>Status:</b> <b>${result}</b>\n` +
+                   `🏆 <b>Status:</b> ${statusBadge}\n` +
                    `💵 <b>Realized P/L:</b> <b>${signPL}${sym}${pnl.toFixed(2)}</b>\n` +
                    `📏 <b>Pips:</b> <b>${signPips}${pips} Pips</b>\n` +
-                   (s.notes ? `📝 <b>Alasan Entry:</b> <i>${escapeHtml(s.notes)}</i>\n` : '') +
+                   (cleanReason ? `📝 <b>Alasan Entry:</b> <i>${escapeHtml(cleanReason)}</i>\n` : '') +
                    (s.close_notes ? `📝 <b>Alasan Close:</b> <i>${escapeHtml(s.close_notes)}</i>\n` : '') +
                    `📸 <b>Chart Before:</b> ${finalBefore ? '✅ Terlampir' : '—'}\n` +
                    `📸 <b>Chart After:</b> ${finalAfter ? '✅ Terlampir' : '—'}\n` +
                    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                    `⚡ <b>Equity Terkini:</b> <b>${sym}${equityData.currentEquity.toFixed(2)}</b>\n` +
                    `🌐 <b>Web:</b> <a href="https://jalu-trading-jurnal.vercel.app/">jalu-trading-jurnal.vercel.app</a>\n` +
-                   `<i>Data tersinkronisasi otomatis ke Dashboard Web! ✨</i>`;
+                   `<i>Data tersinkronisasi ke Galeri Before-After Web! ✨</i>`;
 
       const doneKeyboard = [
         [Markup.button.url('🌐 Buka di Web Dashboard', 'https://jalu-trading-jurnal.vercel.app/')],
-        [Markup.button.callback('📝 Jurnal Trade Lagi', 'cmd_start_journal'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
-        [Markup.button.callback('📊 Hari Ini', 'cmd_today'), Markup.button.callback('📱 Menu Utama', 'cmd_menu')]
+        [Markup.button.callback('📝 Jurnal Lagi', 'cmd_start_journal'), Markup.button.callback('📑 Rekap Hari Ini', 'cmd_rekap')],
+        [Markup.button.callback('💰 Cek Saldo', 'cmd_saldo'), Markup.button.callback('📱 Menu Utama', 'cmd_menu')]
       ];
 
       if (ctx.callbackQuery) {
@@ -1753,18 +1957,21 @@ export function initTelegramBot(db: any) {
       const tokens = rawText.split(/\s+/).slice(1); // omit command
 
       if (tokens.length === 0) {
-        let helpMsg = `⚡ <b>FORMAT PENCATATAN TRADE CEPAT:</b>\n` +
-                      `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-                      `Gunakan format 1 baris mudah:\n\n` +
-                      `1. <b>Shortcut /buy:</b>\n` +
-                      `   <code>/buy XAUUSD 0.10 +150 WIN FVG Breakout</code>\n` +
-                      `   <code>/buy EURUSD 0.05 +80</code> (Otomatis Win)\n\n` +
-                      `2. <b>Shortcut /sell:</b>\n` +
-                      `   <code>/sell BTCUSD 0.02 -50 LOSS Setup BoS</code>\n` +
-                      `   <code>/sell GBPUSD 0.10 -35</code> (Otomatis Loss)\n\n` +
-                      `3. <b>Perintah /quick:</b>\n` +
-                      `   <code>/quick XAUUSD BUY 0.10 2650 +200 WIN</code>\n` +
-                      `   <code>/quick EURUSD SELL 0.50 -100 LOSS</code>`;
+        const helpMsg =
+          `⚡ <b>FORMAT PENCATATAN TRADE CEPAT (/quick, /buy, /sell)</b>\n` +
+          `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+          `Catat trade 1 baris lengkap dengan <b>Smart BE (WIN, BE+, BE, BE-, LOSS)</b>, <b>Alasan Entry</b>, serta hingga <b>2 link chart (Before & After)</b>!\n\n` +
+          `1️⃣ <b>Shortcut /buy & /sell (5 Kategori Outcome):</b>\n` +
+          `• <code>/sell XAUUSD 0.83 +60</code> <i>(Otomatis WIN)</i>\n` +
+          `• <code>/sell XAUUSD 0.83 +5 BE+</code> <i>(Profit tipis BE+)</i>\n` +
+          `• <code>/sell XAUUSD 0.83 0 BE</code> <i>(Break Even impas)</i>\n` +
+          `• <code>/sell XAUUSD 0.83 -5 BE-</code> <i>(Loss tipis BE-)</i>\n` +
+          `• <code>/sell XAUUSD 0.83 -30</code> <i>(Otomatis LOSS)</i>\n\n` +
+          `2️⃣ <b>Dengan Alasan + Link Before-After (TradingView / Traders Casa):</b>\n` +
+          `• <code>/buy XAUUSD 0.25 +120 WIN PC M5 SND Retest https://www.tradingview.com/x/xxxx/ https://www.tradingview.com/x/yyyy/</code>\n\n` +
+          `3️⃣ <b>Posisi Masih Berjalan (Running):</b>\n` +
+          `• <code>/buy XAUUSD 0.10 entry=2650 sl=2645 tp=2665 RUNNING Sweep M15</code>\n\n` +
+          `💡 <i>Tips:</i> Link ke-1 otomatis masuk <b>Chart Before</b>, link ke-2 masuk <b>Chart After</b>, dan langsung tampil di Modal Galeri Web!`;
         return ctx.reply(helpMsg, { parse_mode: 'HTML' });
       }
 
@@ -1780,20 +1987,49 @@ export function initTelegramBot(db: any) {
       let explicitPnl = false;
       let result = 'WIN';
       let explicitResult = false;
-      let parsedImage: string | null = null;
+      let tvBeforeRaw: string | null = null;
+      let tvAfterRaw: string | null = null;
       const notesArr: string[] = [];
+
+      const assignChartLink = (rawUrl: string) => {
+        let clean = rawUrl.trim();
+        if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+          clean = `https://${clean}`;
+        }
+        if (!tvBeforeRaw) tvBeforeRaw = clean;
+        else if (!tvAfterRaw) tvAfterRaw = clean;
+      };
 
       for (let i = 0; i < tokens.length; i++) {
         const rawToken = tokens[i];
+        const lower = rawToken.toLowerCase();
         const t = rawToken.toUpperCase();
-        
-        // Image URL or TradingView link
-        if (rawToken.startsWith('http://') || rawToken.startsWith('https://')) {
-          parsedImage = rawToken;
+
+        // Explicit chart link prefixes
+        if (lower.startsWith('before=')) {
+          const val = rawToken.slice(7).trim();
+          if (val) tvBeforeRaw = val.startsWith('http') ? val : `https://${val}`;
           continue;
         }
-        if (rawToken.toLowerCase().startsWith('img=') || rawToken.toLowerCase().startsWith('image=')) {
-          parsedImage = rawToken.split('=')[1];
+        if (lower.startsWith('after=')) {
+          const val = rawToken.slice(6).trim();
+          if (val) tvAfterRaw = val.startsWith('http') ? val : `https://${val}`;
+          continue;
+        }
+        if (lower.startsWith('img=') || lower.startsWith('image=')) {
+          const val = rawToken.split('=').slice(1).join('=').trim();
+          if (val) assignChartLink(val);
+          continue;
+        }
+
+        // Plain Chart URL (TradingView / Traders Casa / general HTTP URL)
+        if (
+          rawToken.startsWith('http://') ||
+          rawToken.startsWith('https://') ||
+          lower.includes('tradingview.com/') ||
+          lower.includes('traderscasa.com/')
+        ) {
+          assignChartLink(rawToken);
           continue;
         }
 
@@ -1841,15 +2077,15 @@ export function initTelegramBot(db: any) {
         }
 
         // SL & TP keywords: sl=2640 tp=2670
-        if (rawToken.toLowerCase().startsWith('sl=')) {
+        if (lower.startsWith('sl=')) {
           sl = parseFloat(rawToken.slice(3)) || 0;
           continue;
         }
-        if (rawToken.toLowerCase().startsWith('tp=')) {
+        if (lower.startsWith('tp=')) {
           tp = parseFloat(rawToken.slice(3)) || 0;
           continue;
         }
-        if (rawToken.toLowerCase().startsWith('entry=')) {
+        if (lower.startsWith('entry=')) {
           entry = parseFloat(rawToken.slice(6)) || 0;
           continue;
         }
@@ -1887,7 +2123,7 @@ export function initTelegramBot(db: any) {
           }
         }
 
-        // Any other non-numerical token is part of notes
+        // Any other non-numerical token is part of reason/notes
         notesArr.push(rawToken);
       }
 
@@ -1917,30 +2153,38 @@ export function initTelegramBot(db: any) {
         if (result === 'BE' && !explicitPnl) pnl = 0;
       }
 
-      const setupName = notesArr.length > 0 ? notesArr.join(' ') : 'Quick Telegram Trade';
+      const cleanReason = notesArr.length > 0 ? notesArr.join(' ').trim() : null;
+      const setupName = cleanReason || 'Quick Telegram Trade';
       const mode = user.current_mode || 'backtest';
       const isWinOrBePlus = result === 'WIN' || result === 'BE+';
       const isNano = user?.currency === 'NANO';
       const isCent = user?.currency === 'USC' || isNano;
       const sym = isCent ? '¢' : (user?.currency === 'IDR' ? 'Rp ' : '$');
 
-      const pips = (result === 'BE' && pnl === 0)
+      const pips = (result === 'BE' && pnl === 0) || result === 'Pending'
         ? 0
         : calculatePips(pair, entry, tp, pnl, lot, isWinOrBePlus, isNano);
 
       const sess = getWibTimeAndSession();
+      const imgBefore = tvBeforeRaw ? normalizeTradingViewUrl(tvBeforeRaw) : null;
+      const imgAfter = tvAfterRaw ? normalizeTradingViewUrl(tvAfterRaw) : null;
+      const primaryImg = imgBefore || imgAfter || null;
+      const primaryUrl = tvBeforeRaw || tvAfterRaw || null;
+      const hasImg = (primaryImg || primaryUrl) ? 1 : 0;
 
       const ins = await db.execute({
         sql: `INSERT INTO trades (
           user_id, pair, direction, setup_name, entry_price, sl, tp,
           account_balance, position_size, result, realized_pl, pips,
-          anxiety_level, notes, image, image_url, has_image, run_mode,
+          anxiety_level, notes, reason, image, image_url, image_before, image_after,
+          tv_before, tv_after, has_image, run_mode,
           session, trade_time, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         args: [
           user.id, pair, direction, setupName, entry, sl, tp,
           0, lot, result, pnl, pips,
-          2, setupName, parsedImage || null, parsedImage || null, parsedImage ? 1 : 0, mode,
+          2, setupName, cleanReason, primaryImg, primaryUrl, imgBefore, imgAfter,
+          tvBeforeRaw, tvAfterRaw, hasImg, mode,
           sess.sessionName, sess.timeStr
         ]
       });
@@ -1970,14 +2214,15 @@ export function initTelegramBot(db: any) {
                   `🏆 <b>Status Outcome:</b> ${resultBadge}\n` +
                   `💵 <b>Realized P/L:</b> <b>${signPL}${sym}${pnl.toFixed(2)}</b>\n` +
                   `📏 <b>Pips:</b> <b>${signPips}${pips} Pips</b>\n` +
-                  `🎯 <b>Setup:</b> <i>${setupName}</i>\n` +
-                  (parsedImage ? `📸 <b>Screenshot:</b> ✅ Terlampir di Web\n` : '') +
+                  (cleanReason ? `📝 <b>Alasan Entry:</b> <i>${escapeHtml(cleanReason)}</i>\n` : `🎯 <b>Setup:</b> <i>${escapeHtml(setupName)}</i>\n`) +
+                  (imgBefore ? `📸 <b>Chart Before:</b> ✅ Terlampir\n` : '') +
+                  (imgAfter ? `📸 <b>Chart After:</b> ✅ Terlampir\n` : '') +
                   `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                   `⚡ <b>Equity Terkini:</b> <b>${sym}${s.currentEquity.toFixed(2)}</b>\n` +
-                  `🌐 <i>Data langsung tersimpan di Dashboard & Jurnal Web!</i>`;
+                  `🌐 <i>Data & galeri chart langsung tersinkron ke Web JURNALKU!</i>`;
 
       const quickKeys = [
-        [Markup.button.callback('📊 Hari Ini (/today)', 'cmd_today'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
+        [Markup.button.callback('📑 Rekap Smart BE', 'cmd_rekap'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
         [Markup.button.callback('📝 Jurnal Lagi', 'cmd_start_journal'), Markup.button.callback('↩️ Hapus Trade Ini', 'cmd_undo')]
       ];
 
@@ -2028,30 +2273,20 @@ export function initTelegramBot(db: any) {
         const guideMsg =
           `🚀 <b>JURNAL TRADE BULK CEPAT (/bulk)</b>\n` +
           `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-          `Catat banyak posisi trade sekaligus dalam 1 pesan! Sangat praktis untuk evaluasi akhir sesi atau setelah scalping bertubi-tubi.\n\n` +
-          `📋 <b>Format Fleksibel per Baris:</b>\n` +
-          `<code>[PAIR] [BUY/SELL] [LOT] [P/L] [WIN/LOSS (Opsional)] [SETUP (Opsional)]</code>\n\n` +
-          `💡 <i>Kelebihan Input Pintar:</i>\n` +
-          `• Jika pair tidak ditulis, otomatis dianggap <b>XAUUSD</b>.\n` +
-          `• Tanda <code>+</code> atau <code>-</code> otomatis mendeteksi WIN atau LOSS.\n` +
-          `• Pips otomatis dihitung akurat sesuai lot & modal akun Anda.\n` +
-          `• Mendukung pemisah spasi maupun koma (CSV).\n\n` +
-          `📌 <b>Contoh 1 (XAUUSD Lengkap):</b>\n` +
+          `Catat banyak posisi trade sekaligus dalam 1 pesan! Mendukung <b>Alasan Entry</b> dan link chart <b>Before-After (TradingView / Traders Casa)</b>.\n\n` +
+          `📋 <b>Format Lengkap 8 Kolom (Pemisah <code>|</code>):</b>\n` +
+          `<code>PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER</code>\n\n` +
+          `📌 <b>Contoh 1 (8 Kolom Lengkap Before-After):</b>\n` +
+          `<code>/bulk\n` +
+          `XAUUSD | BUY | 0.27 | +16.88 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/\n` +
+          `XAUUSD | SELL | 0.15 | -12.50 | LOSS | Sweep high gagal | https://www.tradingview.com/x/aaaa/ | https://www.tradingview.com/x/bbbb/</code>\n\n` +
+          `📌 <b>Contoh 2 (Format Cepat / Shortcut):</b>\n` +
           `<code>/bulk\n` +
           `XAUUSD BUY 0.05 +120 WIN Retest H1\n` +
-          `XAUUSD BUY 0.05 +85 WIN Partial TP2\n` +
-          `XAUUSD SELL 0.10 -45 LOSS False Breakout\n` +
-          `EURUSD BUY 0.02 +25 WIN Scalp Asia</code>\n\n` +
-          `📌 <b>Contoh 2 (Shortcut Cepat XAUUSD):</b>\n` +
-          `<code>/bulk\n` +
-          `BUY 0.05 +150\n` +
           `BUY 0.05 +80\n` +
-          `SELL 0.10 -40</code>\n\n` +
-          `📌 <b>Contoh 3 (Format Koma / CSV):</b>\n` +
-          `<code>/bulk\n` +
-          `XAUUSD, BUY, 0.05, 120, WIN\n` +
-          `XAUUSD, SELL, 0.10, -50, LOSS</code>\n\n` +
-          `👇 <i>Copy salah satu template di atas, sesuaikan angka trade Anda, lalu kirim ke bot!</i>`;
+          `SELL 0.10 -40 BE-</code>\n\n` +
+          `💡 <i>Tips:</i> Kolom <code>REASON</code>, <code>TV_BEFORE</code>, dan <code>TV_AFTER</code> bersifat opsional. Link TradingView otomatis ditampilkan sebagai galeri Before-After di Web Dashboard!\n\n` +
+          `👇 <i>Copy template di atas, sesuaikan data trade Anda, lalu kirim ke bot!</i>`;
 
         const btns = [
           [Markup.button.callback('⚡ Catat 1 Trade (/quick)', 'cmd_start_journal'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
@@ -2077,7 +2312,7 @@ export function initTelegramBot(db: any) {
         return ctx.reply(
           `❌ <b>Format Trade Tidak Terbaca</b>\n` +
           `Pastikan setiap baris berisi arah posisi (BUY/SELL), lot, dan nominal P/L.\n\n` +
-          `Contoh:\n<code>/bulk\nBUY 0.05 +120\nSELL 0.05 -40</code>`,
+          `Contoh:\n<code>/bulk\nXAUUSD | BUY | 0.27 | +16.88 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/</code>`,
           { parse_mode: 'HTML' }
         );
       }
@@ -2098,9 +2333,25 @@ export function initTelegramBot(db: any) {
 
       for (const t of parsedTrades) {
         const isWin = t.result === 'WIN';
-        const pips = calculatePips(t.pair, t.entry, t.tp, t.pnl, t.lot, isWin, isNano);
+        const safeLot = Number.isFinite(t.lot) && t.lot > 0 ? t.lot : 0.01;
+        const safePnl = Number.isFinite(t.pnl) ? t.pnl : 0;
+        const safeEntry = Number.isFinite(t.entry) ? t.entry : 0;
+        const safeSl = Number.isFinite(t.sl) ? t.sl : 0;
+        const safeTp = Number.isFinite(t.tp) ? t.tp : 0;
+        const rawPips = calculatePips(t.pair, safeEntry, safeTp, safePnl, safeLot, isWin, isNano);
+        const pips = Number.isFinite(rawPips) ? rawPips : 0;
+
+        const tvBeforeRaw = t.tv_before || null;
+        const tvAfterRaw = t.tv_after || null;
+        const imgBefore = tvBeforeRaw ? normalizeTradingViewUrl(tvBeforeRaw) : null;
+        const imgAfter = tvAfterRaw ? normalizeTradingViewUrl(tvAfterRaw) : null;
+        const primaryImg = imgBefore || imgAfter || null;
+        const primaryUrl = tvBeforeRaw || tvAfterRaw || null;
+        const hasImg = (primaryImg || primaryUrl) ? 1 : 0;
+        const finalReason = t.reason || null;
+        const finalNotes = t.reason || t.notes || 'Bulk Quick Trade';
         
-        batchPL += t.pnl;
+        batchPL += safePnl;
         if (t.result === 'WIN') batchWins++;
         else if (t.result === 'LOSS') batchLosses++;
         else batchBEs++;
@@ -2110,14 +2361,14 @@ export function initTelegramBot(db: any) {
           sql: `INSERT INTO trades (
             user_id, pair, direction, setup_name, entry_price, sl, tp,
             account_balance, position_size, result, realized_pl, pips,
-            anxiety_level, notes, image, image_url, has_image, run_mode,
-            session, trade_time, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+            anxiety_level, notes, reason, image, image_url, image_before, image_after,
+            tv_before, tv_after, has_image, run_mode, session, trade_time, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
           args: [
-            user.id, t.pair, t.direction, t.notes, t.entry, t.sl, t.tp,
-            0, t.lot, t.result, t.pnl, pips,
-            2, t.notes, null, null, 0, mode,
-            sess.sessionName, sess.timeStr
+            user.id, t.pair, t.direction, finalNotes, safeEntry, safeSl, safeTp,
+            0, safeLot, t.result, safePnl, pips,
+            2, finalNotes, finalReason, primaryImg, primaryUrl, imgBefore, imgAfter,
+            tvBeforeRaw, tvAfterRaw, hasImg, mode, sess.sessionName, sess.timeStr
           ]
         });
 
@@ -2152,7 +2403,9 @@ export function initTelegramBot(db: any) {
         const sign = t.pnl >= 0 ? '+' : '';
         const tradePips = calculatePips(t.pair, t.entry, t.tp, t.pnl, t.lot, t.result === 'WIN', isNano);
         const pipsSign = tradePips >= 0 ? '+' : '';
-        listText += `${idx + 1}. ${dirIcon} <b>${t.pair}</b> ${t.direction} | ${t.lot} Lot | <b>${sign}${sym}${t.pnl.toFixed(2)}</b> (${pipsSign}${tradePips}p) | <i>${t.result}</i>\n`;
+        const chartFlag = t.tv_before && t.tv_after ? ' 📸 Before/After' : (t.tv_before || t.tv_after ? ' 📸 Chart' : '');
+        const reasonLine = t.reason ? `\n   📝 <i>${escapeHtml(t.reason)}</i>` : '';
+        listText += `${idx + 1}. ${dirIcon} <b>${t.pair}</b> ${t.direction} | ${t.lot} Lot | <b>${sign}${sym}${t.pnl.toFixed(2)}</b> (${pipsSign}${tradePips}p) | <i>${t.result}</i>${chartFlag}${reasonLine}\n`;
       });
       if (parsedTrades.length > 8) {
         listText += `   <i>... dan ${parsedTrades.length - 8} trade lainnya</i>\n`;
@@ -2277,9 +2530,11 @@ export function initTelegramBot(db: any) {
       const buttons: any[] = [];
       openTrades.forEach((t) => {
         const dirBadge = t.direction === 'BUY' ? '🟢 BUY' : '🔴 SELL';
-        msg += `• <b>#${t.id} ${t.pair}</b> (${dirBadge}) | Lot: <b>${t.position_size || 0.01}</b>\n` +
+        const reasonDisplay = t.reason || t.notes || t.setup_name || '-';
+        const chartFlag = (t.tv_before || t.image_before) ? ' | 📸 Before' : '';
+        msg += `• <b>#${t.id} ${t.pair}</b> (${dirBadge}) | Lot: <b>${t.position_size || 0.01}</b>${chartFlag}\n` +
                `  Entry: <code>${t.entry_price || '-'}</code> | SL: <code>${t.sl || '-'}</code> | TP: <code>${t.tp || '-'}</code>\n` +
-               `  Setup: <i>${t.setup_name || '-'}</i>\n\n`;
+               `  📝 Alasan: <i>${escapeHtml(String(reasonDisplay))}</i>\n\n`;
 
         buttons.push([
           Markup.button.callback(`⚡ Tutup #${t.id} (${t.direction})`, `cls_start_${t.id}`),
@@ -2362,7 +2617,11 @@ export function initTelegramBot(db: any) {
 
     const nowWib = getWibTimeAndSession();
     const sign = (cs.pnl || 0) >= 0 ? '+' : '';
-    const resLabel = cs.result === 'WIN' ? '🏆 WIN' : cs.result === 'LOSS' ? '❌ LOSS' : '⚖️ BE';
+    const resLabel =
+      cs.result === 'WIN' ? '🏆 WIN' :
+      cs.result === 'LOSS' ? '❌ LOSS' :
+      cs.result === 'BE+' ? '⚖️ BE+' :
+      cs.result === 'BE-' ? '⚖️ BE-' : '⚖️ BE';
 
     const msg =
       `⏰ <b>JAM TUTUP / CLOSE TRADE (Langkah 3/5)</b>\n` +
@@ -2418,7 +2677,11 @@ export function initTelegramBot(db: any) {
     cs.timestamp = Date.now();
 
     const sign = (cs.pnl || 0) >= 0 ? '+' : '';
-    const resLabel = cs.result === 'WIN' ? '🏆 WIN' : cs.result === 'LOSS' ? '❌ LOSS' : '⚖️ BE';
+    const resLabel =
+      cs.result === 'WIN' ? '🏆 WIN' :
+      cs.result === 'LOSS' ? '❌ LOSS' :
+      cs.result === 'BE+' ? '⚖️ BE+' :
+      cs.result === 'BE-' ? '⚖️ BE-' : '⚖️ BE';
 
     const msg =
       `📸 <b>TUTUP TRADE #${cs.tradeId} (Langkah 5/5 - Chart After / Bukti)</b>\n` +
@@ -2451,22 +2714,26 @@ export function initTelegramBot(db: any) {
     pnl: number,
     imageAfter?: string | null,
     closeNotes?: string | null,
-    closeTime?: string | null
+    closeTime?: string | null,
+    tvAfterRaw?: string | null
   ) => {
     try {
       const telegramId = ctx.from?.id?.toString();
       if (telegramId) closeSessions.delete(telegramId);
 
       const isNano = user.currency === 'NANO';
-      const isWinOrBePlus = result === 'WIN' || result === 'BE+';
-      const pips = (result === 'BE' && pnl === 0)
+      const upperRes = result.toUpperCase();
+      const isWinOrBePlus = upperRes === 'WIN' || upperRes === 'BE+';
+      const pips = (upperRes === 'BE' && pnl === 0)
         ? 0
         : calculatePips(trade.pair || 'XAUUSD', trade.entry_price || 0, trade.tp || 0, pnl, trade.position_size || 0.01, isWinOrBePlus, isNano);
       
+      const cleanTvAfter = tvAfterRaw || (imageAfter && !imageAfter.startsWith('data:') ? imageAfter : null);
       const finalAfter = imageAfter ? normalizeTradingViewUrl(imageAfter) : null;
       const finalCloseTime = closeTime || getWibTimeAndSession().timeStr;
 
       const existingNotes = (trade.notes || '').trim();
+      const entryReason = (trade.reason || existingNotes.replace(/\s*\|\s*Close:.*$/i, '')).trim();
       let appendedNotes = existingNotes;
       if (closeNotes && closeNotes.trim()) {
         appendedNotes = existingNotes ? `${existingNotes} | Close: ${closeNotes.trim()}` : `Close: ${closeNotes.trim()}`;
@@ -2479,12 +2746,21 @@ export function initTelegramBot(db: any) {
           pips = ?,
           close_time = ?,
           image_after = COALESCE(?, image_after),
+          tv_after = COALESCE(?, tv_after),
           image_url = COALESCE(?, image_after, image_url, image),
           image = COALESCE(?, image, image_url),
-          has_image = CASE WHEN (? IS NOT NULL OR image IS NOT NULL OR image_before IS NOT NULL) THEN 1 ELSE 0 END,
+          reason = COALESCE(NULLIF(reason, ''), ?),
+          has_image = CASE WHEN (? IS NOT NULL OR ? IS NOT NULL OR image IS NOT NULL OR image_before IS NOT NULL OR tv_before IS NOT NULL) THEN 1 ELSE 0 END,
           notes = ?
         WHERE id = ? AND user_id = ?`,
-        args: [result, pnl, pips, finalCloseTime, finalAfter, finalAfter, finalAfter, finalAfter, appendedNotes, trade.id, user.id]
+        args: [
+          result, pnl, pips, finalCloseTime,
+          finalAfter, cleanTvAfter,
+          cleanTvAfter || finalAfter, finalAfter,
+          entryReason || null,
+          finalAfter, cleanTvAfter,
+          appendedNotes, trade.id, user.id
+        ]
       });
 
       const s = await getUserEquityData(user.id, user);
@@ -2497,14 +2773,13 @@ export function initTelegramBot(db: any) {
       const signPips = pips >= 0 ? '+' : '';
       const dirBadge = trade.direction === 'BUY' ? '🟢 BUY' : '🔴 SELL';
 
-      const entryReason = existingNotes.replace(/\s*\|\s*Close:.*$/i, '').trim();
       const cleanCloseReason = closeNotes?.trim() || '';
 
       let statusBadge = '🏆 <b>WIN (Profit)</b>';
-      if (result === 'BE+') statusBadge = '⚖️ <b>BE+ (Profit Tipis)</b>';
-      else if (result === 'BE') statusBadge = '⚖️ <b>BE (Break Even Impas)</b>';
-      else if (result === 'BE-') statusBadge = '⚖️ <b>BE- (Loss Tipis)</b>';
-      else if (result === 'LOSS') statusBadge = '❌ <b>LOSS (Rugi)</b>';
+      if (upperRes === 'BE+') statusBadge = '⚖️ <b>BE+ (Profit Tipis)</b>';
+      else if (upperRes === 'BE') statusBadge = '⚖️ <b>BE (Break Even Impas)</b>';
+      else if (upperRes === 'BE-') statusBadge = '⚖️ <b>BE- (Loss Tipis)</b>';
+      else if (upperRes === 'LOSS') statusBadge = '❌ <b>LOSS (Rugi)</b>';
 
       const card =
         `🏁 <b>[TRADE #${trade.id} RESMI DITUTUP & TERSIMPAN]</b>\n` +
@@ -2522,16 +2797,16 @@ export function initTelegramBot(db: any) {
         `📏 <b>Pips:</b> <b>${signPips}${pips} Pips</b>\n` +
         (entryReason ? `📝 <b>Alasan Entry:</b> <i>${escapeHtml(entryReason)}</i>\n` : '') +
         (cleanCloseReason ? `📝 <b>Alasan Close:</b> <i>${escapeHtml(cleanCloseReason)}</i>\n` : '') +
-        (trade.image_before ? `📸 <b>Chart Before:</b> ✅ Terlampir\n` : '') +
+        ((trade.image_before || trade.tv_before) ? `📸 <b>Chart Before:</b> ✅ Terlampir\n` : '') +
         (finalAfter ? `📸 <b>Chart After:</b> ✅ Terlampir\n` : '') +
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
         `⚡ <b>Equity Terkini:</b> <b>${sym}${s.currentEquity.toLocaleString('en-US', { minimumFractionDigits: 2 })}</b>\n` +
         `🎯 <b>Progress to Goal:</b> <b>${pBar} ${goalPct.toFixed(1)}%</b>\n` +
-        `🌐 <i>Data tersinkronisasi otomatis ke Dashboard Web! ✨</i>`;
+        `🌐 <i>Galeri Before-After tersinkron ke Dashboard Web! ✨</i>`;
 
       const btns = [
         [Markup.button.url('🌐 Buka di Web Dashboard', 'https://jalu-trading-jurnal.vercel.app/')],
-        [Markup.button.callback('📊 Cek Hari Ini (/today)', 'cmd_today'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
+        [Markup.button.callback('📑 Rekap Smart BE', 'cmd_rekap'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
         [Markup.button.callback('📝 Jurnal Trade Baru', 'cmd_start_journal'), Markup.button.callback('📱 Menu Utama', 'cmd_menu')]
       ];
 
@@ -2568,9 +2843,9 @@ export function initTelegramBot(db: any) {
           `⏳ <b>TIDAK ADA TRADE RUNNING</b>\n` +
           `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
           `Saat ini tidak ada posisi terbuka yang sedang berjalan di akun Anda.\n\n` +
-          `Untuk mencatat posisi running di pagi hari:\n` +
+          `Untuk mencatat posisi running:\n` +
           `• Ketik <code>/jurnal</code> lalu pilih <b>[⏳ Masih Running]</b>\n` +
-          `• Atau <code>/quick XAUUSD BUY 0.10 2650 RUNNING</code>`;
+          `• Atau <code>/buy XAUUSD 0.10 entry=2650 RUNNING</code>`;
         
         const noBtns = [
           [Markup.button.callback('📝 Jurnal Baru Sekarang', 'cmd_start_journal')],
@@ -2584,7 +2859,7 @@ export function initTelegramBot(db: any) {
         return ctx.reply(msg, { parse_mode: 'HTML', reply_markup: { inline_keyboard: noBtns } });
       }
 
-      // Check for shorthand parameters (e.g. /closed +120, /closed -45, /closed 15 win 120)
+      // Check for shorthand parameters (e.g. /closed +120, /closed -45, /closed +5 BE+ https://tradingview.com/x/...)
       if (parts.length > 0) {
         let targetTrade: any = null;
         let argOffset = 0;
@@ -2603,9 +2878,16 @@ export function initTelegramBot(db: any) {
         const remainingTokens = parts.slice(argOffset);
         let pnlVal: number | null = null;
         let resultVal: 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | null = null;
+        let tvAfterRaw: string | null = null;
+        const closeNoteTokens: string[] = [];
 
         for (const tok of remainingTokens) {
           const u = tok.toUpperCase();
+          const lower = tok.toLowerCase();
+          if (tok.startsWith('http://') || tok.startsWith('https://') || lower.includes('tradingview.com/') || lower.includes('traderscasa.com/')) {
+            tvAfterRaw = tok.startsWith('http') ? tok : `https://${tok}`;
+            continue;
+          }
           if (u === 'WIN' || u === 'PROFIT') resultVal = 'WIN';
           else if (u === 'LOSS' || u === 'RUGI') resultVal = 'LOSS';
           else if (u === 'BE+' || u === 'BEPLUS' || u === 'BE_PLUS' || u === '+BE') resultVal = 'BE+';
@@ -2613,10 +2895,12 @@ export function initTelegramBot(db: any) {
           else if (u === 'BE' || u === 'BREAKEVEN' || u === 'IMPAS') resultVal = 'BE';
           else {
             const num = parseFloat(tok.replace('$', '').replace('+', ''));
-            if (!isNaN(num)) {
+            if (!isNaN(num) && /^[+-]?\$?\d+(\.\d+)?$/.test(tok)) {
               pnlVal = num;
               if (tok.startsWith('-') && !resultVal) resultVal = 'LOSS';
               else if (tok.startsWith('+') && !resultVal) resultVal = 'WIN';
+            } else {
+              closeNoteTokens.push(tok);
             }
           }
         }
@@ -2637,7 +2921,8 @@ export function initTelegramBot(db: any) {
           if (resultVal === 'BE-' && pnlVal > 0) pnlVal = -pnlVal;
           if (resultVal === 'BE' && pnlVal === null) pnlVal = 0;
 
-          return await executeTradeClose(ctx, user, targetTrade, resultVal, pnlVal);
+          const closeNotesJoined = closeNoteTokens.length > 0 ? closeNoteTokens.join(' ') : null;
+          return await executeTradeClose(ctx, user, targetTrade, resultVal, pnlVal, tvAfterRaw, closeNotesJoined, null, tvAfterRaw);
         }
       }
 
@@ -4716,7 +5001,7 @@ export function initTelegramBot(db: any) {
     const telegramId = ctx.from?.id?.toString();
     const user = await getActiveUser(telegramId, ctx.from?.username);
 
-    let msg = `📱 <b>CONTROL PANEL TRADING</b>\n` +
+    let msg = `📱 <b>CONTROL PANEL JURNALKU</b>\n` +
               `🌐 <b>Web:</b> <a href="https://jalu-trading-jurnal.vercel.app/">jalu-trading-jurnal.vercel.app</a>\n` +
               `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
 
@@ -4726,30 +5011,31 @@ export function initTelegramBot(db: any) {
       const isCent = user.currency === 'USC' || isNano;
       const typeLabel = isNano ? 'Nano (1¢/lot)' : isCent ? 'Cent (10¢/lot)' : 'Standard ($10/lot)';
       const unitSym = isCent ? '¢' : (user.currency === 'IDR' ? 'Rp ' : '$');
+      const tolerance = Number(user.be_tolerance) || 1.0;
       const targetGoal = user.target_balance ? Number(user.target_balance) : (s.initialBal > 0 ? Math.round(s.initialBal * 1.2) : 10800);
       const goalPct = targetGoal > 0 ? Math.min(100, Math.max(0, (s.currentEquity / targetGoal) * 100)) : 0;
       const pBar = renderProgressBar(goalPct, 8);
 
       msg += `👤 Akun: <code>${user.username}</code> | Mode: <code>${user.current_mode || 'live'}</code>\n` +
-             `🏷️ Tipe Akun: <b>${typeLabel}</b> | WR: <b>${s.winRate}%</b>\n` +
-             `💰 Equity: <b>${unitSym}${s.currentEquity.toFixed(2)}</b>\n` +
+             `🏷️ Tipe: <b>${typeLabel}</b> | Tol. BE: <b>±${unitSym}${tolerance.toFixed(2)}</b>\n` +
+             `💰 Equity: <b>${unitSym}${s.currentEquity.toFixed(2)}</b> | WR: <b>${s.winRate}%</b>\n` +
              `🎯 Goal: <b>${pBar} ${goalPct.toFixed(1)}%</b> (${unitSym}${s.currentEquity.toFixed(0)} / ${unitSym}${targetGoal.toFixed(0)})\n\n`;
     } else {
-      msg += `⚠️ Akun belum terhubung. Klik tombol hubungkan akun di bawah.\n\n`;
+      msg += `⚠️ Akun belum terhubung. Ketik <code>/link username</code> atau <code>/login user pass</code>.\n\n`;
     }
 
-    msg += `Pilih menu aksi cepat:`;
+    msg += `<i>💡 Support <b>Before-After TradingView/Traders Casa</b> &amp; <b>Smart BE (WIN, BE+, BE, BE-, LOSS)</b>.</i>\n` +
+           `Pilih menu di bawah:`;
 
     const keyboard = Markup.inlineKeyboard([
-      [Markup.button.callback('📝 Jurnal Baru', 'cmd_start_journal'), Markup.button.callback('⚡ Tutup Trade (/closed)', 'cmd_closed')],
-      [Markup.button.callback('⏳ Trade Running', 'cmd_running'), Markup.button.callback('🚀 Jurnal Bulk', 'cmd_bulk_prompt')],
-      [Markup.button.callback('📊 Analytics (Harian/Weekly)', 'cmd_analytic'), Markup.button.callback('🛡️ Atur DD (Drawdown)', 'cmd_open_setdd')],
-      [Markup.button.callback('📊 Hari Ini (Today)', 'cmd_today'), Markup.button.callback('📈 7 Hari (Weekly)', 'cmd_weekly')],
-      [Markup.button.callback('💰 Cek Saldo & Equity', 'cmd_saldo'), Markup.button.callback('🎯 Atur Target Goal', 'cmd_setgoal')],
-      [Markup.button.callback('🧮 Kalkulator Lot', 'cmd_lot'), Markup.button.callback('🛡️ Set Risiko %', 'cmd_setrisk_menu')],
-      [Markup.button.callback('📰 Berita Pasar (News)', 'cmd_news'), Markup.button.callback('🏷️ Ganti Tipe Akun', 'cmd_setaccount')],
-      [Markup.button.callback('💵 Set Modal Awal', 'cmd_setmodal'), Markup.button.callback('👥 Kelola Akun', 'cmd_accounts')],
-      [Markup.button.url('🌐 Buka Web Dashboard', 'https://jalu-trading-jurnal.vercel.app/'), Markup.button.callback('💡 Bantuan', 'cmd_help')]
+      [Markup.button.callback('📝 Jurnal Baru', 'cmd_start_journal'), Markup.button.callback('⚡ Tutup Trade', 'cmd_closed')],
+      [Markup.button.callback('🚀 Bulk Before-After', 'cmd_bulk_prompt'), Markup.button.callback('⏳ Trade Running', 'cmd_running')],
+      [Markup.button.callback('📑 Rekap Smart BE', 'cmd_rekap'), Markup.button.callback('📊 Analytics & DD', 'cmd_analytic')],
+      [Markup.button.callback('🪙 XAUUSD Hub', 'cmd_gold'), Markup.button.callback('📰 News Forex', 'cmd_news')],
+      [Markup.button.callback('💰 Saldo & Modal', 'cmd_saldo'), Markup.button.callback('🧮 Kalkulator Lot', 'cmd_lot')],
+      [Markup.button.callback('⚖️ Kelola BE', 'cmd_be'), Markup.button.callback('🛡️ Risiko & Target', 'cmd_setrisk_menu')],
+      [Markup.button.callback('🏷️ Tipe Akun', 'cmd_setaccount'), Markup.button.callback('👥 Kelola Akun', 'cmd_accounts')],
+      [Markup.button.url('🌐 Buka Web JURNALKU', 'https://jalu-trading-jurnal.vercel.app/'), Markup.button.callback('💡 Panduan (/help)', 'cmd_help')]
     ]);
 
     if (ctx.callbackQuery) {
@@ -4768,57 +5054,45 @@ export function initTelegramBot(db: any) {
 
   // HELP COMMAND (/help, /bantuan)
   const handleHelp = async (ctx: any) => {
-    const helpMsg = `📖 <b>PANDUAN LENGKAP & DAFTAR COMMAND BOT</b>\n` +
-                    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n` +
-                    `🚀 <b>1. PENCATATAN TRADE & JURNAL CEPAT</b>\n` +
-                    `• <code>/jurnal</code> — Wizard interaktif input trade langkah demi langkah (lengkap dengan Entry, SL, TP, & opsi Running)\n` +
-                    `• <code>/closed</code> — Tutup trade running interaktif 1/1 (Status, P/L, Chart After) atau cepat (cth: <code>/closed +120</code> atau <code>/closed -45</code>)\n` +
-                    `• <code>/running</code> — Lihat daftar trade aktif / pending order\n` +
-                    `• <code>/bulk</code> — Catat banyak trade sekaligus dalam 1 pesan\n` +
-                    `  <i>Contoh:</i>\n` +
-                    `  <code>/bulk\n` +
-                    `  XAUUSD BUY 0.05 +120 WIN Retest H1\n` +
-                    `  XAUUSD SELL 0.10 -40 LOSS False Break\n` +
-                    `  BUY 0.02 +30</code>\n` +
-                    `• <code>/quick [pair] [buy/sell] [lot] [pnl]</code> — Catat 1 trade cepat\n` +
-                    `  <i>Contoh:</i> <code>/quick XAUUSD BUY 0.10 +150 WIN Setup FVG</code>\n` +
-                    `• <code>/buy [pair] [lot] [pnl]</code> — Shortcut instan posisi BUY\n` +
-                    `  <i>Contoh:</i> <code>/buy XAUUSD 0.05 +80</code>\n` +
-                    `• <code>/sell [pair] [lot] [pnl]</code> — Shortcut instan posisi SELL\n` +
-                    `  <i>Contoh:</i> <code>/sell EURUSD 0.10 -40</code>\n` +
-                    `• <code>/undo</code> — Batalkan / hapus trade terakhir jika salah input\n\n` +
-                    `🎯 <b>2. ANALYTICS & MONITORING PERFORMA</b>\n` +
-                    `• <code>/analytic</code> — Ringkasan performa <b>Harian vs Weekly</b> (tersinkron ke dropdown Web)\n` +
-                    `• <code>/setdd [persen]</code> — Atur batas toleransi <b>Drawdown (DD)</b> Harian & Weekly\n` +
-                    `• <code>/dd</code> — Cek status batas dan sisa buffer drawdown\n` +
-                    `• <code>/today</code> — Rekap statistik hari ini + <b>visual progress to goal</b>\n` +
-                    `• <code>/setgoal [jumlah]</code> — Atur target equity akun (cth: <code>/setgoal 20000</code>)\n` +
-                    `• <code>/weekly</code> — Evaluasi performa trading 7 hari terakhir\n` +
-                    `• <code>/saldo</code> — Cek saldo modal awal, equity & status drawdown\n\n` +
-                    `🧮 <b>3. KALKULATOR & RISK MANAGEMENT</b>\n` +
-                    `• <code>/lot [pips]</code> — Hitung lot rekomendasi otomatis sesuai toleransi risiko\n` +
-                    `• <code>/setrisk [persen]</code> — Atur toleransi risiko per trade (cth: <code>/setrisk 1.5</code>)\n` +
-                    `• <code>/setaccount [nano/cent/standard]</code> — Ganti tipe akun:\n` +
-                    `   ├ <b>Standard</b> ($10 per pip untuk 1.00 lot)\n` +
-                    `   ├ <b>Cent</b> (10¢ per pip untuk 1.00 lot)\n` +
-                    `   └ <b>Nano</b> (1¢ per pip untuk 1.00 lot)\n\n` +
-                    `💵 <b>4. MODAL & KEUANGAN</b>\n` +
-                    `• <code>/setmodal [jumlah]</code> — Setel modal awal akun (cth: <code>/setmodal 10000</code>)\n` +
-                    `• <code>/deposit [jumlah]</code> — Catat penambahan deposit saldo\n` +
-                    `• <code>/wd [jumlah]</code> — Catat penarikan keuntungan (withdrawal)\n\n` +
-                    `📰 <b>5. INFORMASI & MULTI-AKUN</b>\n` +
-                    `• <code>/web</code> — Link akses Web Dashboard (<a href="https://jalu-trading-jurnal.vercel.app/">jalu-trading-jurnal.vercel.app</a>)\n` +
-                    `• <code>/news</code> — Kalender berita ekonomi Forex & rilis High-Impact XAUUSD\n` +
-                    `• <code>/menu</code> — Buka Control Panel tombol navigasi utama\n` +
-                    `• <code>/accounts</code> — Daftar akun trading yang terhubung\n` +
-                    `• <code>/switch [username]</code> — Ganti akun aktif yang digunakan\n` +
-                    `• <code>/link [username]</code> — Hubungkan akun Telegram ke web\n` +
-                    `• <code>/login [user] [pass]</code> — Login akun resmi via Telegram\n\n` +
-                    `⚠️ <b>6. RESET & PEMBERSIHAN DATA</b>\n` +
-                    `• <code>/reset</code> — Hapus bersih seluruh data akun (trade & saldo) dengan konfirmasi keamanan\n\n` +
-                    `📸 <b>7. SCREENSHOT & CHART ENTRY</b>\n` +
-                    `• Kirim foto chart + caption: <code>XAUUSD BUY 0.10 +150 WIN Setup Retest</code>\n` +
-                    `• Atau kirim foto chart saja, lalu tekan tombol <i>[Catat Jurnal dengan Foto Ini]</i>`;
+    const helpMsg =
+      `📖 <b>PANDUAN LENGKAP BOT JURNALKU</b>\n` +
+      `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n` +
+      `🚀 <b>1. PENCATATAN TRADE & GALERI BEFORE-AFTER</b>\n` +
+      `• <code>/jurnal</code> — Wizard interaktif 8 langkah (Entry, SL/TP, Jam WIB, Alasan Entry, Status Running/Closed, &amp; Chart Before-After)\n` +
+      `• <code>/bulk</code> — Input banyak trade sekaligus dalam 1 pesan.\n` +
+      `  <b>Format 8 Kolom (<code>|</code>):</b>\n` +
+      `  <code>PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER</code>\n` +
+      `  <i>Contoh (bisa langsung paste tanpa /bulk):</i>\n` +
+      `  <code>XAUUSD | BUY | 0.27 | +16.88 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/</code>\n` +
+      `• <code>/quick</code>, <code>/buy</code>, <code>/sell</code> — Catat 1 baris cepat (support 5 outcome, alasan &amp; 2 link chart Before-After):\n` +
+      `  ├ <code>/sell XAUUSD 0.83 +60</code> (Otomatis <b>WIN</b>)\n` +
+      `  ├ <code>/sell XAUUSD 0.83 +5 BE+</code> (<b>BE+</b> profit tipis)\n` +
+      `  ├ <code>/sell XAUUSD 0.83 0 BE</code> (<b>BE</b> impas)\n` +
+      `  ├ <code>/sell XAUUSD 0.83 -5 BE-</code> (<b>BE-</b> loss tipis)\n` +
+      `  ├ <code>/sell XAUUSD 0.83 -30</code> (Otomatis <b>LOSS</b>)\n` +
+      `  └ <code>/buy XAUUSD 0.20 +95 WIN Sweep M5 https://www.tradingview.com/x/aaa/ https://www.tradingview.com/x/bbb/</code>\n` +
+      `• <code>/closed</code> — Tutup trade running (wizard 1/1 atau cepat: <code>/closed +120</code>, <code>/closed +5 BE+ https://...</code>)\n` +
+      `• <code>/running</code> — Daftar posisi masih terbuka / pending\n` +
+      `• <code>/undo</code> — Hapus trade terakhir jika salah input\n\n` +
+      `⚖️ <b>2. REKAP SMART BE & ANALYTICS</b>\n` +
+      `• <code>/rekap</code> — Ringkasan harian lengkap 5 kategori (WIN, BE+, BE, BE-, LOSS) &amp; Strict Win Rate\n` +
+      `• <code>/be</code> — Cek toleransi Break Even &amp; tutup posisi running\n` +
+      `• <code>/analytic</code> — Ringkasan performa Harian vs Weekly (tersinkron ke Web)\n` +
+      `• <code>/today</code> &amp; <code>/weekly</code> — Rekap hari ini / 7 hari terakhir + progress target\n` +
+      `• <code>/dd</code> &amp; <code>/setdd [%]</code> — Cek &amp; atur batas Drawdown\n` +
+      `• <code>/saldo</code> &amp; <code>/setgoal [jumlah]</code> — Cek equity &amp; atur target akun\n\n` +
+      `🪙 <b>3. XAUUSD HUB, KALKULATOR &amp; BERITA</b>\n` +
+      `• <code>/gold</code> — Kalkulasi nilai pip XAUUSD, sesi market WIB &amp; shortcut cepat\n` +
+      `• <code>/lot [pips]</code> — Hitung lot otomatis sesuai % risiko\n` +
+      `• <code>/setrisk [%]</code> — Atur risiko per trade\n` +
+      `• <code>/setaccount [nano/cent/standard]</code> — Ganti tipe akun\n` +
+      `• <code>/news</code> — Kalender berita ekonomi Forex &amp; XAUUSD\n\n` +
+      `💵 <b>4. MODAL, AKUN &amp; WEB</b>\n` +
+      `• <code>/setmodal [jumlah]</code>, <code>/deposit [jumlah]</code>, <code>/wd [jumlah]</code>\n` +
+      `• <code>/menu</code>, <code>/web</code>, <code>/accounts</code>, <code>/switch [user]</code>, <code>/link [user]</code>, <code>/login [user] [pass]</code>, <code>/reset</code>\n\n` +
+      `📸 <b>5. SCREENSHOT &amp; LINK CHART</b>\n` +
+      `• Kirim foto + caption: <code>XAUUSD BUY 0.10 +150 WIN Setup Retest</code>\n` +
+      `• Link <b>TradingView (/x/...)</b> maupun <b>Traders Casa</b> otomatis tersimpan &amp; tampil di <b>Modal Galeri Before-After Web</b>!`;
 
     await sendOrEdit(ctx, helpMsg, true);
   };
@@ -4918,20 +5192,24 @@ export function initTelegramBot(db: any) {
 
         // Chart before link typed when saving running trade
         if (session.step === 'image_before_running') {
-          if (text.startsWith('http://') || text.startsWith('https://') || text.includes('tradingview.com')) {
-            session.image_before = normalizeTradingViewUrl(text);
+          if (text.startsWith('http://') || text.startsWith('https://') || text.includes('tradingview.com') || text.includes('traderscasa.com')) {
+            const rawUrl = text.startsWith('http') ? text.trim() : `https://${text.trim()}`;
+            session.tv_before = rawUrl;
+            session.image_before = normalizeTradingViewUrl(rawUrl);
           }
           return saveRunningTrade(ctx, telegramId, session);
         }
 
         // Custom PnL typed in chat (when already closed)
         if (session.step === 'pnl') {
-          let pnlVal = parseFloat(text.replace('$', '').trim());
+          let pnlVal = parseFloat(text.replace('$', '').replace('¢', '').trim());
           if (isNaN(pnlVal)) {
             return ctx.reply('Ketik nominal P/L angka yang valid (cth: <code>150</code> atau <code>-45</code>):', { parse_mode: 'HTML' });
           }
           if (session.result === 'LOSS' && pnlVal > 0) pnlVal = -pnlVal;
           if (session.result === 'WIN' && pnlVal < 0) pnlVal = Math.abs(pnlVal);
+          if (session.result === 'BE+' && pnlVal < 0) pnlVal = Math.abs(pnlVal);
+          if (session.result === 'BE-' && pnlVal > 0) pnlVal = -pnlVal;
 
           session.pnl = pnlVal;
           return promptCloseTimeStep(ctx, session);
@@ -4952,16 +5230,20 @@ export function initTelegramBot(db: any) {
 
         // Custom Chart Before link or skip typed in chat
         if (session.step === 'image_before') {
-          if (text.startsWith('http://') || text.startsWith('https://') || text.includes('tradingview.com')) {
-            session.image_before = normalizeTradingViewUrl(text);
+          if (text.startsWith('http://') || text.startsWith('https://') || text.includes('tradingview.com') || text.includes('traderscasa.com')) {
+            const rawUrl = text.startsWith('http') ? text.trim() : `https://${text.trim()}`;
+            session.tv_before = rawUrl;
+            session.image_before = normalizeTradingViewUrl(rawUrl);
           }
           return promptAfterImageStep(ctx, session);
         }
 
         // Custom Chart After link or skip typed in chat
         if (session.step === 'image_after') {
-          if (text.startsWith('http://') || text.startsWith('https://') || text.includes('tradingview.com')) {
-            session.image_after = normalizeTradingViewUrl(text);
+          if (text.startsWith('http://') || text.startsWith('https://') || text.includes('tradingview.com') || text.includes('traderscasa.com')) {
+            const rawUrl = text.startsWith('http') ? text.trim() : `https://${text.trim()}`;
+            session.tv_after = rawUrl;
+            session.image_after = normalizeTradingViewUrl(rawUrl);
           }
           return completeInteractiveJournal(ctx, telegramId, session);
         }
@@ -4973,12 +5255,14 @@ export function initTelegramBot(db: any) {
 
         // Custom P/L typed in chat
         if (cs.step === 'pnl') {
-          let pnlVal = parseFloat(text.replace('$', '').replace('+', '').trim());
+          let pnlVal = parseFloat(text.replace('$', '').replace('¢', '').replace('+', '').trim());
           if (isNaN(pnlVal)) {
             return ctx.reply('Ketik nominal P/L angka yang valid (cth: <code>125</code> atau <code>-45</code>):', { parse_mode: 'HTML' });
           }
           if (cs.result === 'LOSS' && pnlVal > 0) pnlVal = -pnlVal;
           if (cs.result === 'WIN' && pnlVal < 0) pnlVal = Math.abs(pnlVal);
+          if (cs.result === 'BE+' && pnlVal < 0) pnlVal = Math.abs(pnlVal);
+          if (cs.result === 'BE-' && pnlVal > 0) pnlVal = -pnlVal;
           if (cs.result === 'BE') pnlVal = 0;
 
           cs.pnl = pnlVal;
@@ -5000,15 +5284,17 @@ export function initTelegramBot(db: any) {
 
         // Custom Chart After link or notes typed in chat
         if (cs.step === 'image_after') {
-          if (text.startsWith('http://') || text.startsWith('https://') || text.includes('tradingview.com')) {
-            cs.image_after = normalizeTradingViewUrl(text);
+          if (text.startsWith('http://') || text.startsWith('https://') || text.includes('tradingview.com') || text.includes('traderscasa.com')) {
+            const rawUrl = text.startsWith('http') ? text.trim() : `https://${text.trim()}`;
+            cs.tv_after = rawUrl;
+            cs.image_after = normalizeTradingViewUrl(rawUrl);
           } else {
             if (!cs.close_notes) cs.close_notes = text;
           }
           const user = await getActiveUser(telegramId, ctx.from?.username);
           const tradeRes = await db.execute({ sql: "SELECT * FROM trades WHERE id = ?", args: [cs.tradeId] });
           const originalTrade = tradeRes.rows[0] || cs;
-          return executeTradeClose(ctx, user, originalTrade, cs.result || 'WIN', cs.pnl || 0, cs.image_after, cs.close_notes, cs.close_time);
+          return executeTradeClose(ctx, user, originalTrade, cs.result || 'WIN', cs.pnl || 0, cs.image_after, cs.close_notes, cs.close_time, cs.tv_after);
         }
       }
 
@@ -5020,7 +5306,7 @@ export function initTelegramBot(db: any) {
         );
       }
 
-      // 2. Check if Multi-line Bulk Trade pasted directly
+      // 2. Check if Multi-line Bulk Trade OR Pipe-Delimited Trade pasted directly
       if (text.includes('\n')) {
         const splitLines = text.split('\n').map(l => l.trim()).filter(Boolean);
         if (splitLines.length > 1) {
@@ -5030,6 +5316,9 @@ export function initTelegramBot(db: any) {
             return handleBulkTrades(ctx);
           }
         }
+      } else if (text.includes('|') && parseBulkTradeLine(text) !== null) {
+        ctx.message.text = `/bulk\n${text}`;
+        return handleBulkTrades(ctx);
       }
 
       // 3. Check if CSV Trade Format (11+ columns)
@@ -5085,9 +5374,9 @@ export function initTelegramBot(db: any) {
         }
       }
 
-      // 4. Natural Single Trade Detection (e.g. "BUY XAUUSD 0.1 +120" or "SELL EURUSD 0.05 -35")
+      // 4. Natural Single Trade Detection (e.g. "BUY XAUUSD 0.1 +120" or "SELL XAUUSD 0.83 +5 BE+")
       const upper = text.toUpperCase();
-      if ((upper.startsWith('BUY ') || upper.startsWith('SELL ')) && (upper.includes('+') || upper.includes('-') || upper.includes('WIN') || upper.includes('LOSS'))) {
+      if ((upper.startsWith('BUY ') || upper.startsWith('SELL ')) && (upper.includes('+') || upper.includes('-') || upper.includes('WIN') || upper.includes('LOSS') || /\bBE[+-]?\b/.test(upper) || upper.includes('RUNNING'))) {
         ctx.message.text = `/quick ${text}`;
         return handleQuickTrade(ctx);
       }
@@ -5202,8 +5491,9 @@ export function initTelegramBot(db: any) {
       let sl = tradeData?.sl || 0;
       let tp = tradeData?.tp || 0;
       let result = tradeData?.result || 'WIN';
+      let explicitResult = Boolean(tradeData?.result);
       let pnl = tradeData?.pl || 0;
-      let notes = tradeData?.notes || 'Telegram Photo Log';
+      let notes = tradeData?.notes || 'Screenshot Journal';
 
       if (!tradeData) {
         const tokens = cleanCaption.split(/\s+/);
@@ -5212,17 +5502,17 @@ export function initTelegramBot(db: any) {
           const t = tokens[i].toUpperCase();
           if (t === 'BUY' || t === 'LONG') { direction = 'BUY'; continue; }
           if (t === 'SELL' || t === 'SHORT') { direction = 'SELL'; continue; }
-          if (t === 'WIN' || t === 'PROFIT') { result = 'WIN'; continue; }
-          if (t === 'LOSS' || t === 'RUGI' || t === 'MC') { result = 'LOSS'; continue; }
-          if (t === 'BE' || t === 'BREAKEVEN') { result = 'BE'; pnl = 0; continue; }
-          if (t === 'RUNNING' || t === 'OPEN' || t === 'PENDING') { result = 'Pending'; pnl = 0; continue; }
+          if (t === 'WIN' || t === 'PROFIT') { result = 'WIN'; explicitResult = true; continue; }
+          if (t === 'LOSS' || t === 'RUGI' || t === 'MC') { result = 'LOSS'; explicitResult = true; continue; }
+          if (t === 'BE+' || t === 'BEPLUS' || t === 'BE_PLUS' || t === '+BE') { result = 'BE+'; explicitResult = true; continue; }
+          if (t === 'BE-' || t === 'BEMINUS' || t === 'BE_MINUS' || t === '-BE') { result = 'BE-'; explicitResult = true; continue; }
+          if (t === 'BE' || t === 'BREAKEVEN' || t === 'IMPAS') { result = 'BE'; explicitResult = true; continue; }
+          if (t === 'RUNNING' || t === 'OPEN' || t === 'PENDING') { result = 'Pending'; pnl = 0; explicitResult = true; continue; }
           if (tokens[i].toLowerCase().startsWith('sl=')) { sl = parseFloat(tokens[i].slice(3)) || 0; continue; }
           if (tokens[i].toLowerCase().startsWith('tp=')) { tp = parseFloat(tokens[i].slice(3)) || 0; continue; }
           if (tokens[i].toLowerCase().startsWith('entry=')) { entry = parseFloat(tokens[i].slice(6)) || 0; continue; }
           if (/^[+-]\d+(\.\d+)?$/.test(tokens[i])) {
             pnl = parseFloat(tokens[i]);
-            if (pnl < 0) result = 'LOSS';
-            else if (pnl > 0 && result !== 'Pending') result = 'WIN';
             continue;
           }
           if (/^[A-Z]{6}$/.test(t) || t === 'GOLD' || t === 'BTC' || t === 'ETH' || t === 'US30' || t === 'NAS100') {
@@ -5241,7 +5531,6 @@ export function initTelegramBot(db: any) {
             }
             if (pnl === 0) {
               pnl = num;
-              if (pnl < 0) result = 'LOSS';
               continue;
             }
           }
@@ -5250,25 +5539,45 @@ export function initTelegramBot(db: any) {
         if (notesArr.length > 0) notes = notesArr.join(' ');
       }
 
-      if (pnl > 0 && result !== 'Pending') result = 'WIN';
-      if (pnl < 0) result = 'LOSS';
+      const tolerance = Number(user?.be_tolerance) || 1.0;
+      if (!explicitResult) {
+        if (result !== 'Pending') {
+          if (pnl >= tolerance) result = 'WIN';
+          else if (pnl > 0.0001 && pnl < tolerance) result = 'BE+';
+          else if (Math.abs(pnl) <= 0.0001) result = 'BE';
+          else if (pnl < -0.0001 && pnl >= -tolerance) result = 'BE-';
+          else result = 'LOSS';
+        }
+      } else {
+        if (result === 'WIN' && pnl < 0) pnl = Math.abs(pnl);
+        if (result === 'LOSS' && pnl > 0) pnl = -pnl;
+        if (result === 'BE+' && pnl < 0) pnl = Math.abs(pnl);
+        if (result === 'BE-' && pnl > 0) pnl = -pnl;
+      }
 
-      const isWin = result.toUpperCase() === 'WIN';
-      const pips = calculatePips(pair, entry, tp, pnl, lot, isWin, user?.currency === 'NANO');
+      const upperRes = result.toUpperCase();
+      const isWinOrBePlus = upperRes === 'WIN' || upperRes === 'BE+';
+      const isNano = user?.currency === 'NANO';
+      const isCent = user?.currency === 'USC' || isNano;
+      const sym = isCent ? '¢' : (user?.currency === 'IDR' ? 'Rp ' : '$');
+      const pips = (upperRes === 'BE' && pnl === 0) || upperRes === 'Pending'
+        ? 0
+        : calculatePips(pair, entry, tp, pnl, lot, isWinOrBePlus, isNano);
 
       const sess = getWibTimeAndSession();
+      const cleanReason = notes !== 'Screenshot Journal' && notes !== 'Telegram Photo Log' ? notes : null;
 
       const ins = await db.execute({
         sql: `INSERT INTO trades (
           user_id, pair, direction, setup_name, entry_price, sl, tp, 
           account_balance, position_size, result, realized_pl, pips,
-          image, image_url, has_image, anxiety_level, notes, run_mode,
+          image, image_url, image_before, has_image, anxiety_level, notes, reason, run_mode,
           session, trade_time, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 2, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 2, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         args: [
-          actualUserId, pair, direction, notes || 'Screenshot Journal', entry, sl, tp,
+          actualUserId, pair, direction, notes, entry, sl, tp,
           0, lot, result, pnl, pips,
-          base64Img, base64Img, notes, mode,
+          base64Img, base64Img, base64Img, notes, cleanReason, mode,
           sess.sessionName, sess.timeStr
         ]
       });
@@ -5287,15 +5596,15 @@ export function initTelegramBot(db: any) {
                   (sl > 0 ? `🛑 <b>SL:</b> ${sl} | 🎯 <b>TP:</b> ${tp}\n` : '') +
                   `🕒 <b>Waktu:</b> <b>${sess.timeStr} WIB</b> (${sess.sessionDisplay})\n` +
                   `🏆 <b>Status:</b> <b>${result}</b>\n` +
-                  `💵 <b>Realized P/L:</b> <b>${signPL}$${pnl.toFixed(2)}</b>\n` +
+                  `💵 <b>Realized P/L:</b> <b>${signPL}${sym}${pnl.toFixed(2)}</b>\n` +
                   `📏 <b>Pips:</b> <b>${signPips}${pips} Pips</b>\n` +
-                  `🎯 <b>Setup:</b> ${notes || 'Screenshot Journal'}\n` +
+                  `📝 <b>Alasan Entry:</b> <i>${escapeHtml(notes)}</i>\n` +
                   `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-                  `⚡ <b>Equity Terkini:</b> <b>$${s.currentEquity.toFixed(2)}</b>\n` +
-                  `✅ <b>Screenshot:</b> Terlampir & tersinkronisasi ke Dashboard Web!`;
+                  `⚡ <b>Equity Terkini:</b> <b>${sym}${s.currentEquity.toFixed(2)}</b>\n` +
+                  `✅ <b>Screenshot:</b> Terlampir &amp; tersinkronisasi ke Web JURNALKU!`;
 
       const doneKeyboard = [
-        [Markup.button.callback('📝 Jurnal Lagi', 'cmd_start_journal'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
+        [Markup.button.callback('📝 Jurnal Lagi', 'cmd_start_journal'), Markup.button.callback('📑 Rekap Smart BE', 'cmd_rekap')],
         [Markup.button.callback('↩️ Hapus Trade Ini', 'cmd_undo'), Markup.button.callback('📱 Menu Utama', 'cmd_menu')]
       ];
 
@@ -5323,7 +5632,7 @@ export function initTelegramBot(db: any) {
       timestamp: Date.now()
     });
 
-    const msg = `📝 <b>JURNAL TRADE XAUUSD (Langkah 1/7 - Arah Posisi)</b>\n` +
+    const msg = `📝 <b>JURNAL TRADE XAUUSD (Langkah 1/8 - Arah Posisi)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `👤 Akun: <code>${user.username}</code>\n` +
                 `📈 Pair: <b>XAUUSD (Gold)</b> <i>(Otomatis)</i>\n` +

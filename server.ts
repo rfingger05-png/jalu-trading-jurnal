@@ -8,7 +8,7 @@ import path from "path";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import cookieParser from "cookie-parser";
-import { initTelegramBot, botStatus } from "./src/lib/telegram.js";
+import { initTelegramBot, botStatus, ensureTelegramBotReady } from "./src/lib/telegram.js";
 import { getXauusdEconomicNews } from "./src/lib/newsService.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || 'trading_journal_super_secret_key_123';
@@ -76,6 +76,7 @@ const bot = initTelegramBot(db);
 
 // Status route for Telegram bot with live webhook info
 app.get('/api/telegram/status', async (req, res) => {
+  await ensureTelegramBotReady();
   let webhookInfo: any = null;
   if (bot) {
     try {
@@ -99,6 +100,7 @@ app.get('/api/telegram/status', async (req, res) => {
 // Telegram webhook info from Telegram API
 app.get('/api/telegram/webhook-info', async (req, res) => {
   if (!bot) return res.status(400).json({ error: 'Bot not configured' });
+  await ensureTelegramBotReady();
   try {
     const info = await bot.telegram.getWebhookInfo();
     res.json({ success: true, info });
@@ -110,6 +112,7 @@ app.get('/api/telegram/webhook-info', async (req, res) => {
 // Register or set webhook easily with HTTPS guarantee
 app.all('/api/telegram/set-webhook', async (req, res) => {
   if (!bot) return res.status(400).json({ error: 'Bot not configured' });
+  await ensureTelegramBotReady();
   try {
     let targetUrl = (req.query.url as string) || (req.body && req.body.url);
     if (!targetUrl) {
@@ -134,6 +137,7 @@ app.all('/api/telegram/set-webhook', async (req, res) => {
 // Delete webhook (reverts to long polling if needed)
 app.all('/api/telegram/delete-webhook', async (req, res) => {
   if (!bot) return res.status(400).json({ error: 'Bot not configured' });
+  await ensureTelegramBotReady();
   try {
     await bot.telegram.deleteWebhook({ drop_pending_updates: false });
     res.json({ success: true, message: 'Webhook deleted successfully' });
@@ -149,6 +153,7 @@ app.use((req, res, next) => {
     webhookAutoCheckDone = true;
     (async () => {
       try {
+        await ensureTelegramBotReady();
         const info = await bot.telegram.getWebhookInfo();
         const expectedUrl = `https://${req.headers.host}/api/webhook`;
         if (info.url !== expectedUrl) {
@@ -167,6 +172,7 @@ app.use((req, res, next) => {
 if (bot) {
   app.post(['/api/webhook', '/api/telegram/webhook'], async (req, res) => {
     try {
+      await ensureTelegramBotReady();
       let update = req.body;
       if (typeof update === 'string') {
         try { update = JSON.parse(update); } catch {}
@@ -185,7 +191,8 @@ if (bot) {
     }
   });
 
-  app.get(['/api/webhook', '/api/telegram/webhook'], (req, res) => {
+  app.get(['/api/webhook', '/api/telegram/webhook'], async (req, res) => {
+    await ensureTelegramBotReady();
     res.json({
       status: 'active',
       bot: botStatus.username ? `@${botStatus.username}` : 'configured',
@@ -259,6 +266,9 @@ async function initDb() {
         realized_pl REAL,
         pips REAL,
         image TEXT,
+        reason TEXT DEFAULT NULL,
+        tv_before TEXT DEFAULT NULL,
+        tv_after TEXT DEFAULT NULL,
         
         run_mode TEXT DEFAULT 'backtest',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -300,6 +310,18 @@ async function initDb() {
 
     try {
       await db.execute("ALTER TABLE trades ADD COLUMN fee REAL DEFAULT 0");
+    } catch (e) {}
+
+    try {
+      await db.execute("ALTER TABLE trades ADD COLUMN reason TEXT DEFAULT NULL");
+    } catch (e) {}
+
+    try {
+      await db.execute("ALTER TABLE trades ADD COLUMN tv_before TEXT DEFAULT NULL");
+    } catch (e) {}
+
+    try {
+      await db.execute("ALTER TABLE trades ADD COLUMN tv_after TEXT DEFAULT NULL");
     } catch (e) {}
 
     await db.execute(`
@@ -1219,7 +1241,7 @@ app.get("/api/v1/trades", apiKeyAuthMiddleware, async (req: any, res) => {
   try {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string, 10) || 20));
     const tradesRes = await db.execute({
-      sql: "SELECT id, pair, direction, position_size, entry_price, sl, tp, result, realized_pl, pips, setup_name, notes, created_at FROM trades WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+      sql: "SELECT id, pair, direction, position_size, entry_price, sl, tp, result, realized_pl, pips, setup_name, notes, reason, tv_before, tv_after, created_at FROM trades WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
       args: [req.user.id, limit]
     });
     res.json({
@@ -1518,28 +1540,38 @@ app.post("/api/trades/bulk", authMiddleware, async (req: any, res) => {
 
     let successCount = 0;
     for (const trade of trades) {
+      const safeNum = (val: any, fallback: number | null = null) => {
+        if (val === undefined || val === null || val === '') return fallback;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : fallback;
+      };
       await db.execute({
         sql: `INSERT INTO trades (
-          user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, result, realized_pl, image, run_mode, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, reason, result, realized_pl, image, image_before, image_after, tv_before, tv_after, run_mode, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           req.user.id, 
           trade.pair || null, 
           trade.direction || 'Buy', 
-          trade.setup_name || 'bgg', 
-          trade.entry_price !== undefined ? Number(trade.entry_price) : null, 
-          trade.sl !== undefined ? Number(trade.sl) : null, 
-          trade.tp !== undefined ? Number(trade.tp) : null, 
-          trade.account_balance !== undefined ? Number(trade.account_balance) : 1000, 
-          trade.risk_percentage !== undefined ? Number(trade.risk_percentage) : 2.5, 
-          trade.position_size !== undefined ? Number(trade.position_size) : 0, 
-          trade.nominal_risk !== undefined ? Number(trade.nominal_risk) : 0, 
-          trade.anxiety_level !== undefined ? Number(trade.anxiety_level) : 5, 
+          trade.setup_name || trade.reason || 'bgg', 
+          safeNum(trade.entry_price, null), 
+          safeNum(trade.sl, null), 
+          safeNum(trade.tp, null), 
+          safeNum(trade.account_balance, 1000), 
+          safeNum(trade.risk_percentage, 2.5), 
+          safeNum(trade.position_size, 0), 
+          safeNum(trade.nominal_risk, 0), 
+          safeNum(trade.anxiety_level, 5), 
           trade.checklist ? JSON.stringify(trade.checklist) : '[]', 
-          trade.notes || null, 
+          trade.notes || trade.reason || null, 
+          trade.reason || null,
           trade.result || 'Pending', 
-          trade.realized_pl !== undefined && trade.realized_pl !== null ? Number(trade.realized_pl) : null,
-          trade.image || null,
+          safeNum(trade.realized_pl, null),
+          trade.image || trade.tv_before || trade.tv_after || null,
+          trade.image_before || trade.tv_before || null,
+          trade.image_after || trade.tv_after || null,
+          trade.tv_before || null,
+          trade.tv_after || null,
           modeToUse,
           trade.created_at || new Date().toISOString()
         ]
@@ -1569,6 +1601,7 @@ app.post("/api/trades", authMiddleware, async (req: any, res) => {
       anxiety_level,
       checklist,
       notes,
+      reason,
       result,
       realized_pl,
       pips,
@@ -1576,6 +1609,8 @@ app.post("/api/trades", authMiddleware, async (req: any, res) => {
       image,
       image_before,
       image_after,
+      tv_before,
+      tv_after,
       run_mode,
       session,
       trade_time,
@@ -1587,14 +1622,19 @@ app.post("/api/trades", authMiddleware, async (req: any, res) => {
       args: [req.user.id]
     });
     const modeToUse = run_mode || (userRes.rows.length > 0 ? userRes.rows[0].current_mode : 'backtest');
-    const finalImageBefore = image_before || image || null;
-    const finalImageAfter = image_after || null;
+    const finalTvBefore = tv_before || null;
+    const finalTvAfter = tv_after || null;
+    const finalImageBefore = image_before || finalTvBefore || image || null;
+    const finalImageAfter = image_after || finalTvAfter || null;
     const primaryImage = finalImageBefore || finalImageAfter || null;
+    const finalReason = reason || null;
+    const finalNotes = notes || finalReason || null;
+    const safePips = pips !== undefined && pips !== null && pips !== '' && Number.isFinite(Number(pips)) ? Number(pips) : null;
 
     const resultDb = await db.execute({
       sql: `INSERT INTO trades (
-        user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, result, realized_pl, pips, image, image_before, image_after, run_mode, session, trade_time, close_time
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, reason, result, realized_pl, pips, image, image_before, image_after, tv_before, tv_after, run_mode, session, trade_time, close_time
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         req.user.id, 
         pair || 'XAUUSD', 
@@ -1609,13 +1649,16 @@ app.post("/api/trades", authMiddleware, async (req: any, res) => {
         nominal_risk !== undefined ? nominal_risk : null, 
         anxiety_level !== undefined ? anxiety_level : null, 
         checklist ? JSON.stringify(checklist) : '[]', 
-        notes || null, 
+        finalNotes, 
+        finalReason,
         result || 'Pending', 
         realized_pl !== undefined ? realized_pl : null, 
-        pips !== undefined && pips !== null && pips !== '' ? Number(pips) : null,
+        safePips,
         primaryImage, 
         finalImageBefore,
         finalImageAfter,
+        finalTvBefore,
+        finalTvAfter,
         modeToUse,
         session || null,
         trade_time || null,
@@ -1696,11 +1739,12 @@ app.get("/api/trades", authMiddleware, async (req: any, res) => {
 app.put("/api/trades/:id", authMiddleware, async (req: any, res) => {
   try {
     const { id } = req.params;
-    const { result, realized_pl, pips, notes, image, image_before, image_after, session, trade_time, close_time } = req.body;
+    const { result, realized_pl, pips, notes, reason, image, image_before, image_after, tv_before, tv_after, session, trade_time, close_time } = req.body;
 
-    const imgBefore = image_before !== undefined ? image_before : (image !== undefined ? image : null);
-    const imgAfter = image_after !== undefined ? image_after : null;
+    const imgBefore = image_before !== undefined ? image_before : (tv_before !== undefined ? tv_before : (image !== undefined ? image : null));
+    const imgAfter = image_after !== undefined ? image_after : (tv_after !== undefined ? tv_after : null);
     const primaryImg = imgBefore || imgAfter || (image !== undefined ? image : null);
+    const safePips = pips !== undefined && pips !== null && pips !== '' && Number.isFinite(Number(pips)) ? Number(pips) : null;
     
     await db.execute({
       sql: `UPDATE trades SET 
@@ -1708,9 +1752,12 @@ app.put("/api/trades/:id", authMiddleware, async (req: any, res) => {
         realized_pl = ?, 
         pips = CASE WHEN ? IS NOT NULL THEN ? ELSE pips END,
         notes = ?, 
+        reason = CASE WHEN ? IS NOT NULL THEN ? ELSE reason END,
         image = CASE WHEN ? IS NOT NULL THEN ? ELSE image END,
         image_before = CASE WHEN ? IS NOT NULL THEN ? ELSE image_before END,
         image_after = CASE WHEN ? IS NOT NULL THEN ? ELSE image_after END,
+        tv_before = CASE WHEN ? IS NOT NULL THEN ? ELSE tv_before END,
+        tv_after = CASE WHEN ? IS NOT NULL THEN ? ELSE tv_after END,
         session = CASE WHEN ? IS NOT NULL THEN ? ELSE session END,
         trade_time = CASE WHEN ? IS NOT NULL THEN ? ELSE trade_time END,
         close_time = CASE WHEN ? IS NOT NULL THEN ? ELSE close_time END
@@ -1718,15 +1765,21 @@ app.put("/api/trades/:id", authMiddleware, async (req: any, res) => {
       args: [
         result, 
         realized_pl !== undefined ? realized_pl : null, 
-        pips !== undefined ? Number(pips) : null,
-        pips !== undefined ? Number(pips) : null,
+        safePips,
+        safePips,
         notes !== undefined ? notes : null,
+        reason !== undefined ? reason : null,
+        reason !== undefined ? reason : null,
         primaryImg,
         primaryImg,
         imgBefore,
         imgBefore,
         imgAfter,
         imgAfter,
+        tv_before !== undefined ? tv_before : null,
+        tv_before !== undefined ? tv_before : null,
+        tv_after !== undefined ? tv_after : null,
+        tv_after !== undefined ? tv_after : null,
         session !== undefined ? session : null,
         session !== undefined ? session : null,
         trade_time !== undefined ? trade_time : null,

@@ -1,13 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { User } from '../types';
 import { setAuthToken } from '../utils';
-import { Lock, User as UserIcon, Eye, EyeOff, ArrowRight, AlertCircle, Ticket, KeyRound, Shield } from 'lucide-react';
+import { ThemeMode, applyTheme, getStoredTheme, getSystemPrefersDark } from '../lib/theme';
+import { Lock, User as UserIcon, Eye, EyeOff, ArrowRight, AlertCircle, Ticket, Shield, Sun, Moon } from 'lucide-react';
 
 interface AuthProps {
   onLogin: (user: User) => void;
+  themeMode?: ThemeMode;
+  onToggleTheme?: (mode: 'dark' | 'light') => void;
 }
 
-export default function Auth({ onLogin }: AuthProps) {
+export default function Auth({ onLogin, themeMode, onToggleTheme }: AuthProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -15,6 +18,26 @@ export default function Auth({ onLogin }: AuthProps) {
   const [inviteCode, setInviteCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    const current = themeMode || getStoredTheme();
+    return current === 'dark' || (current === 'system' && getSystemPrefersDark());
+  });
+
+  useEffect(() => {
+    if (themeMode) {
+      setIsDark(themeMode === 'dark' || (themeMode === 'system' && getSystemPrefersDark()));
+    }
+  }, [themeMode]);
+
+  const handleToggleTheme = () => {
+    const next: 'dark' | 'light' = isDark ? 'light' : 'dark';
+    setIsDark(next === 'dark');
+    applyTheme(next);
+    if (onToggleTheme) {
+      onToggleTheme(next);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,7 +71,7 @@ export default function Auth({ onLogin }: AuthProps) {
 
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
-      const body: any = { username: cleanUsername, password: cleanPassword };
+      const body: Record<string, string> = { username: cleanUsername, password: cleanPassword };
       if (mode === 'register') {
         body.inviteCode = inviteCode.trim().toUpperCase();
       }
@@ -64,7 +87,7 @@ export default function Auth({ onLogin }: AuthProps) {
       try {
         const text = await res.text();
         if (text) data = JSON.parse(text);
-      } catch (parseErr) {
+      } catch {
         // Non-JSON response
       }
 
@@ -95,185 +118,195 @@ export default function Auth({ onLogin }: AuthProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[#070b13] text-slate-100 flex flex-col items-center justify-center p-4 selection:bg-cyan-500/30">
-      <div className="w-full max-w-sm">
-        
-        {/* Simple Brand Header */}
-        <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 font-bold text-base mb-3 shadow-sm">
-            TJ
+    <div className="relative min-h-screen bg-[#f8fafc] dark:bg-[#0a0a0a] text-slate-900 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6 transition-colors duration-150 selection:bg-[#ef4444]/20 selection:text-[#ef4444]">
+      {/* Top-Right Compact Theme Switcher */}
+      <button
+        type="button"
+        onClick={handleToggleTheme}
+        className="fixed top-4 right-4 sm:top-6 sm:right-6 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#e2e8f0] dark:border-[#262626] bg-white dark:bg-[#121212] text-slate-700 dark:text-zinc-300 hover:border-[#ef4444] dark:hover:border-[#ef4444] text-[11px] font-mono font-semibold uppercase tracking-wider shadow-xs transition-colors cursor-pointer"
+        aria-label={isDark ? 'Aktifkan Light Mode' : 'Aktifkan Dark Mode'}
+        title={isDark ? 'Ganti ke Light Mode' : 'Ganti ke Dark Mode'}
+      >
+        {isDark ? (
+          <>
+            <Sun size={13} className="text-amber-500" />
+            <span>Light</span>
+          </>
+        ) : (
+          <>
+            <Moon size={13} className="text-[#ef4444]" />
+            <span>Dark</span>
+          </>
+        )}
+      </button>
+
+      <div className="w-full max-w-md">
+        {/* Official JURNALKU Branding Header */}
+        <div className="flex flex-col items-center text-center mb-6">
+          <div className="flex items-center gap-3 mb-2.5">
+            <div className="w-10 h-10 rounded-xl bg-[#ef4444] text-white font-mono font-black text-sm tracking-tighter flex items-center justify-center shadow-sm shadow-[#ef4444]/25">
+              JK
+            </div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-2xl font-black uppercase tracking-tight font-mono">
+                <span className="text-slate-900 dark:text-white">JURNAL</span>
+                <span className="text-[#ef4444]">KU</span>
+              </h1>
+              <span className="text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-white dark:bg-[#121212] text-slate-600 dark:text-zinc-400 border border-[#e2e8f0] dark:border-[#262626]">
+                XAUUSD
+              </span>
+            </div>
           </div>
-          <h1 className="text-xl font-bold tracking-tight text-white">
-            Trading Journal
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            {mode === 'login' ? 'Masuk ke akun jurnal Anda' : 'Buat akun jurnal baru'}
+          <p className="text-[11px] font-mono uppercase tracking-[0.16em] text-slate-500 dark:text-zinc-400">
+            TERMINAL AUTHENTICATION // PRIVATE ACCESS
           </p>
         </div>
 
-        {/* Auth Card */}
-        <div className="bg-[#0e1424] border border-white/[0.08] rounded-2xl p-6 shadow-2xl shadow-black/50">
-          
-          {/* Simple Tab Switcher */}
-          <div className="grid grid-cols-2 p-1 bg-[#070b13] rounded-xl border border-white/[0.06] mb-5">
+        {/* Minimalist Terminal Card */}
+        <div className="bg-white dark:bg-[#121212] border border-[#e2e8f0] dark:border-[#262626] rounded-xl shadow-sm dark:shadow-2xl dark:shadow-black/60 overflow-hidden">
+          {/* Integrated Terminal Tab Switcher */}
+          <div className="grid grid-cols-2 border-b border-[#e2e8f0] dark:border-[#262626] bg-slate-50/70 dark:bg-[#0e0e0e]">
             <button
               type="button"
-              onClick={() => { setMode('login'); setError(''); }}
-              className={`py-2 text-xs font-semibold rounded-lg transition-all ${
+              onClick={() => {
+                setMode('login');
+                setError('');
+              }}
+              className={`py-3 text-xs font-mono font-bold uppercase tracking-wider border-b-2 transition-colors cursor-pointer ${
                 mode === 'login'
-                  ? 'bg-cyan-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'border-[#ef4444] text-slate-900 dark:text-white bg-white dark:bg-[#121212]'
+                  : 'border-transparent text-slate-500 dark:text-zinc-500 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               Masuk
             </button>
             <button
               type="button"
-              onClick={() => { setMode('register'); setError(''); }}
-              className={`py-2 text-xs font-semibold rounded-lg transition-all ${
+              onClick={() => {
+                setMode('register');
+                setError('');
+              }}
+              className={`py-3 text-xs font-mono font-bold uppercase tracking-wider border-b-2 transition-colors cursor-pointer ${
                 mode === 'register'
-                  ? 'bg-cyan-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'border-[#ef4444] text-slate-900 dark:text-white bg-white dark:bg-[#121212]'
+                  : 'border-transparent text-slate-500 dark:text-zinc-500 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               Daftar
             </button>
           </div>
 
-          {/* Error Message Alert */}
-          {error && (
-            <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-start gap-2.5">
-              <AlertCircle size={15} className="text-rose-400 shrink-0 mt-0.5" />
-              <span className="leading-relaxed">{error}</span>
-            </div>
-          )}
-
-          {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-4">
-            
-            {/* Username */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-slate-300 block">
-                Username
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
-                  <UserIcon size={14} />
-                </div>
-                <input
-                  type="text"
-                  value={username}
-                  onChange={e => setUsername(e.target.value)}
-                  placeholder="Masukkan username"
-                  autoComplete="username"
-                  className="w-full bg-[#070b13] border border-white/[0.08] focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 rounded-xl py-2.5 pl-9 pr-3 text-xs text-white placeholder:text-slate-600 outline-none transition-all"
-                />
+          <div className="p-6 sm:p-7">
+            {/* Error Alert */}
+            {error && (
+              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 text-xs font-mono flex items-start gap-2.5">
+                <AlertCircle size={15} className="text-[#ef4444] shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{error}</span>
               </div>
-            </div>
+            )}
 
-            {/* Password */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-slate-300 block">
-                Password
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
-                  <Lock size={14} />
-                </div>
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  placeholder="Masukkan password"
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  className="w-full bg-[#070b13] border border-white/[0.08] focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 rounded-xl py-2.5 pl-9 pr-10 text-xs text-white placeholder:text-slate-600 outline-none transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-500 hover:text-white transition-colors"
-                  tabIndex={-1}
-                >
-                  {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
-              </div>
-            </div>
-
-            {/* Kode Khusus (Invite Code) for Register Mode - WAJIB DARI ADMIN */}
-            {mode === 'register' && (
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-300 block">
-                    Kode Khusus Pendaftaran <span className="text-amber-400 font-semibold">*</span>
-                  </label>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400/90 bg-amber-400/10 px-2 py-0.5 rounded border border-amber-400/20">
-                    Dari Admin
-                  </span>
-                </div>
-
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
-                    <Ticket size={14} />
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {/* Username */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 block">
+                  Username
+                </label>
+                <div className="relative group">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 dark:text-zinc-500 group-focus-within:text-[#ef4444] transition-colors">
+                    <UserIcon size={14} />
                   </div>
                   <input
                     type="text"
-                    value={inviteCode}
-                    onChange={e => setInviteCode(e.target.value.toUpperCase())}
-                    placeholder="Masukkan kode khusus dari Admin"
-                    className="w-full bg-[#070b13] border border-white/[0.08] focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 rounded-xl py-2.5 pl-9 pr-3.5 text-xs font-mono font-bold tracking-wider text-cyan-300 placeholder:text-slate-600 outline-none uppercase transition-all"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Masukkan username"
+                    autoComplete="username"
+                    className="w-full bg-[#f8fafc] dark:bg-[#0a0a0a] border border-[#e2e8f0] dark:border-[#262626] focus:border-[#ef4444] dark:focus:border-[#ef4444] focus:ring-1 focus:ring-[#ef4444]/30 rounded-lg py-2.5 pl-9 pr-3.5 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none transition-colors"
                   />
                 </div>
+              </div>
 
-                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-300/90 leading-relaxed flex items-start gap-2">
-                  <Shield size={14} className="shrink-0 mt-0.5 text-amber-400" />
-                  <p>
-                    Kode pendaftaran dikelola oleh <b>Akun Admin</b> untuk mencegah spam akun. Hubungi Admin untuk mendapatkan kode akses Anda.
-                  </p>
+              {/* Password */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 block">
+                  Password
+                </label>
+                <div className="relative group">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 dark:text-zinc-500 group-focus-within:text-[#ef4444] transition-colors">
+                    <Lock size={14} />
+                  </div>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Masukkan password"
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                    className="w-full bg-[#f8fafc] dark:bg-[#0a0a0a] border border-[#e2e8f0] dark:border-[#262626] focus:border-[#ef4444] dark:focus:border-[#ef4444] focus:ring-1 focus:ring-[#ef4444]/30 rounded-lg py-2.5 pl-9 pr-10 text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 dark:text-zinc-500 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                    tabIndex={-1}
+                    aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                  >
+                    {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
                 </div>
               </div>
-            )}
 
-            {/* Submit Button */}
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full mt-2 py-2.5 bg-cyan-600 hover:bg-cyan-500 active:bg-cyan-700 text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-2 transition-all shadow-md shadow-cyan-600/20 disabled:opacity-50 cursor-pointer"
-            >
-              {loading ? (
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <>
-                  <span>{mode === 'login' ? 'Masuk' : 'Buat Akun'}</span>
-                  <ArrowRight size={14} />
-                </>
+              {/* Invite Code (Register mode only) */}
+              {mode === 'register' && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 block">
+                      Kode Khusus Admin <span className="text-[#ef4444]">*</span>
+                    </label>
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#ef4444]">
+                      Wajib Diisi
+                    </span>
+                  </div>
+
+                  <div className="relative group">
+                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 dark:text-zinc-500 group-focus-within:text-[#ef4444] transition-colors">
+                      <Ticket size={14} />
+                    </div>
+                    <input
+                      type="text"
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                      placeholder="KODE AKSES ADMIN"
+                      className="w-full bg-[#f8fafc] dark:bg-[#0a0a0a] border border-[#e2e8f0] dark:border-[#262626] focus:border-[#ef4444] dark:focus:border-[#ef4444] focus:ring-1 focus:ring-[#ef4444]/30 rounded-lg py-2.5 pl-9 pr-3.5 text-xs font-mono font-bold tracking-wider text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-600 outline-none uppercase transition-colors"
+                    />
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-[#f8fafc] dark:bg-[#0a0a0a] border border-[#e2e8f0] dark:border-[#262626] text-[11px] font-mono text-slate-500 dark:text-zinc-400 leading-relaxed flex items-start gap-2">
+                    <Shield size={13} className="shrink-0 mt-0.5 text-[#ef4444]" />
+                    <p>
+                      Registrasi membutuhkan kode akses dari Admin untuk menjaga keamanan terminal.
+                    </p>
+                  </div>
+                </div>
               )}
-            </button>
 
-          </form>
-
-          {/* Quick Footer Switch */}
-          <div className="mt-4 pt-4 border-t border-white/[0.06] text-center">
-            {mode === 'login' ? (
+              {/* Solid Crimson CTA Button */}
               <button
-                type="button"
-                onClick={() => { setMode('register'); setError(''); }}
-                className="text-xs text-slate-400 hover:text-cyan-400 transition-colors cursor-pointer"
+                type="submit"
+                disabled={loading}
+                className="w-full mt-2 py-2.5 px-4 bg-[#ef4444] hover:bg-[#dc2626] active:bg-[#b91c1c] text-white font-mono font-bold text-xs uppercase tracking-wider rounded-lg flex items-center justify-center gap-2 transition-colors shadow-xs disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
               >
-                Belum punya akun? <span className="text-cyan-400 font-semibold underline underline-offset-2">Daftar dengan Kode Khusus</span>
+                {loading ? (
+                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <>
+                    <span>{mode === 'login' ? 'Masuk' : 'Buat Akun'}</span>
+                    <ArrowRight size={14} />
+                  </>
+                )}
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => { setMode('login'); setError(''); }}
-                className="text-xs text-slate-400 hover:text-cyan-400 transition-colors cursor-pointer"
-              >
-                Sudah punya akun? <span className="text-cyan-400 font-semibold underline underline-offset-2">Masuk di sini</span>
-              </button>
-            )}
+            </form>
           </div>
-
         </div>
-
       </div>
     </div>
   );
