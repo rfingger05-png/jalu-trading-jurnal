@@ -17,7 +17,7 @@ import {
   Edit3,
   Eye
 } from 'lucide-react';
-import { formatCurrency, formatImageUrl, authFetch, detectTradingSession, safeParseDate } from '../utils';
+import { formatCurrency, formatImageUrl, authFetch, detectTradingSession, safeParseDate, formatTradeDateTimeWib, formatWibDate, getWibDateKey } from '../utils';
 import EditTradeModal from './EditTradeModal';
 import ImportTradesModal from './ImportTradesModal';
 import TradeDetailModal from './TradeDetailModal';
@@ -95,11 +95,11 @@ export default function History({
     return trades.filter(t => {
       // Period / Execution time filter
       const d = parseDateStr(t.created_at);
-      if (periodFilter === 'today' && !isSameDay(d, today)) return false;
+      if (periodFilter === 'today' && getWibDateKey(t.created_at) !== getWibDateKey(today)) return false;
       if (periodFilter === 'week' && !isSameWeek(d, today)) return false;
       if (periodFilter === 'month' && !isSameMonth(d, today)) return false;
       if (periodFilter === 'custom' && customDate) {
-        const dStr = format(d, 'yyyy-MM-dd');
+        const dStr = getWibDateKey(t.created_at);
         if (dStr !== customDate) return false;
       }
 
@@ -132,13 +132,16 @@ export default function History({
     });
   }, [trades, periodFilter, customDate, sessionFilter, pairFilter, outcomeFilter, user?.be_tolerance]);
 
-  // Group by execution date
+  // Group by execution date (WIB)
   const tradesByDate = useMemo(() => {
     const groups: Record<string, Trade[]> = {};
     filteredTrades.forEach(t => {
-      const dateStr = format(parseDateStr(t.created_at), 'yyyy-MM-dd');
+      const dateStr = getWibDateKey(t.created_at);
       if (!groups[dateStr]) groups[dateStr] = [];
       groups[dateStr].push(t);
+    });
+    Object.values(groups).forEach(arr => {
+      arr.sort((a, b) => safeParseDate(b.created_at).getTime() - safeParseDate(a.created_at).getTime());
     });
     return groups;
   }, [filteredTrades]);
@@ -386,7 +389,7 @@ export default function History({
                   <div className="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex justify-between items-center bg-slate-50/80 dark:bg-zinc-950/80 flex-wrap gap-2">
                     <div className="flex items-center gap-3">
                       <h3 className="text-xs sm:text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100 font-mono">
-                        {format(parseDateStr(groupTrades[0].created_at), 'EEEE, dd MMMM yyyy')}
+                        {formatWibDate(groupTrades[0].created_at, 'full')}
                       </h3>
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border border-slate-300 dark:border-zinc-700">
                         {groupTrades.length} trades ({dayWins}W · {dayLosses}L)
@@ -486,9 +489,9 @@ export default function History({
                               
                               {/* Time & Session */}
                               <td className="px-4 py-3 whitespace-nowrap">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-bold text-slate-900 dark:text-slate-100">
-                                    {trade.trade_time || format(parseDateStr(trade.created_at), 'HH:mm')}
+                                    {formatTradeDateTimeWib(trade)}
                                   </span>
                                   {trade.close_time && (
                                     <span className="text-[10px] text-slate-500 dark:text-zinc-400 font-normal" title={`Jam Tutup: ${trade.close_time} WIB`}>

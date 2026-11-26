@@ -140,14 +140,35 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
   });
 }
 
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function isWallClockIsoWithoutTz(val: any): boolean {
+  if (typeof val !== 'string') return false;
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(val.trim());
+}
+
 export function safeParseDate(val: any): Date {
   if (!val) return new Date();
   if (val instanceof Date) return isNaN(val.getTime()) ? new Date() : val;
   const str = String(val).trim();
+
+  // SQLite CURRENT_TIMESTAMP format ("YYYY-MM-DD HH:MM:SS" without timezone) is always UTC
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(str)) {
+    const utcDate = new Date(str.replace(' ', 'T') + 'Z');
+    if (!isNaN(utcDate.getTime())) return utcDate;
+  }
+
+  // Dot-separated SQLite-like format ("YYYY.MM.DD HH:MM:SS")
+  if (/^\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}(:\d{2})?$/.test(str)) {
+    const utcDate = new Date(str.replace(/\./g, '-').replace(' ', 'T') + 'Z');
+    if (!isNaN(utcDate.getTime())) return utcDate;
+  }
+
   let d = new Date(str);
   if (!isNaN(d.getTime())) return d;
-  
-  // Normalize "YYYY-MM-DD HH:mm:ss" or "YYYY.MM.DD HH:mm:ss"
+
   const iso = str.replace(/\./g, '-').replace(' ', 'T');
   d = new Date(iso);
   if (!isNaN(d.getTime())) return d;
@@ -166,6 +187,117 @@ export function safeFormatDate(val: any, formatPattern: string, fallback: string
   } catch {
     return fallback;
   }
+}
+
+export function getWibParts(val: any): {
+  year: number;
+  month: number; // 1-12
+  day: number; // 1-31
+  hour: number;
+  minute: number;
+  weekdayIdx: number;
+} {
+  if (isWallClockIsoWithoutTz(val)) {
+    const clean = String(val).trim();
+    const [datePart, timePart = '00:00'] = clean.split('T');
+    const [y, m, d] = datePart.split('-').map(Number);
+    const [hh, mm] = timePart.split(':').map(Number);
+    const localProbe = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+    return {
+      year: y || 2000,
+      month: m || 1,
+      day: d || 1,
+      hour: Number.isFinite(hh) ? hh : 0,
+      minute: Number.isFinite(mm) ? mm : 0,
+      weekdayIdx: localProbe.getUTCDay()
+    };
+  }
+
+  const parsed = safeParseDate(val);
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hourCycle: 'h23'
+    });
+    const parts = fmt.formatToParts(parsed);
+    const map: Record<string, string> = {};
+    for (const p of parts) {
+      map[p.type] = p.value;
+    }
+    const weekdayMap: Record<string, number> = {
+      Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6
+    };
+    return {
+      year: parseInt(map.year || String(parsed.getFullYear()), 10),
+      month: parseInt(map.month || String(parsed.getMonth() + 1), 10),
+      day: parseInt(map.day || String(parsed.getDate()), 10),
+      hour: parseInt(map.hour || String(parsed.getHours()), 10) % 24,
+      minute: parseInt(map.minute || String(parsed.getMinutes()), 10),
+      weekdayIdx: weekdayMap[map.weekday || ''] ?? parsed.getDay()
+    };
+  } catch {
+    return {
+      year: parsed.getFullYear(),
+      month: parsed.getMonth() + 1,
+      day: parsed.getDate(),
+      hour: parsed.getHours(),
+      minute: parsed.getMinutes(),
+      weekdayIdx: parsed.getDay()
+    };
+  }
+}
+
+export function getWibDateKey(val: any): string {
+  const p = getWibParts(val);
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
+export function formatWibDate(val: any, style: 'short' | 'compact' | 'full' = 'short'): string {
+  const p = getWibParts(val);
+  const dd = String(p.day).padStart(2, '0');
+  if (style === 'compact') {
+    return `${dd} ${MONTHS_SHORT[p.month - 1] || 'Jan'}`;
+  }
+  if (style === 'full') {
+    return `${WEEKDAYS_LONG[p.weekdayIdx] || ''}, ${dd} ${MONTHS_LONG[p.month - 1] || 'January'} ${p.year}`;
+  }
+  return `${dd} ${MONTHS_SHORT[p.month - 1] || 'Jan'} ${p.year}`;
+}
+
+export function formatWibTime(val: any, explicitTime?: string | null): string {
+  if (explicitTime) {
+    const m = String(explicitTime).trim().match(/^(\d{1,2}):(\d{2})/);
+    if (m) {
+      const h = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+        return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+      }
+    }
+  }
+  const p = getWibParts(val);
+  return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`;
+}
+
+export function formatTradeDateTimeWib(
+  tradeOrDate: { created_at?: any; trade_time?: string | null } | any,
+  explicitTime?: string | null
+): string {
+  const createdVal =
+    tradeOrDate && typeof tradeOrDate === 'object' && !(tradeOrDate instanceof Date) && 'created_at' in tradeOrDate
+      ? tradeOrDate.created_at
+      : tradeOrDate;
+  const timeVal =
+    explicitTime ??
+    (tradeOrDate && typeof tradeOrDate === 'object' && !(tradeOrDate instanceof Date) ? tradeOrDate.trade_time : undefined);
+
+  return `${formatWibDate(createdVal, 'short')} • ${formatWibTime(createdVal, timeVal)} WIB`;
 }
 
 export type TradingSessionInfo = {

@@ -16,7 +16,9 @@ import {
   formatImageUrl,
   getExternalChartUrl,
   getChartSource,
-  safeFormatDate,
+  formatWibDate,
+  formatWibTime,
+  formatTradeDateTimeWib,
   detectTradingSession
 } from '../utils';
 import { classifyTradeOutcome, getOutcomeBadgeClasses } from '../lib/tradeClassification';
@@ -84,16 +86,16 @@ function ChartPanel({ label, sublabel, rawUrl, onZoom }: ChartPanelProps) {
       </div>
 
       {/* Preview Body */}
-      <div className="relative aspect-video bg-slate-100 dark:bg-zinc-950 flex items-center justify-center overflow-hidden group">
+      <div className="relative bg-slate-100 dark:bg-zinc-950 flex items-center justify-center overflow-hidden group">
         {!imgSrc ? (
-          <div className="flex flex-col items-center justify-center text-center p-4 text-slate-400 dark:text-zinc-600">
+          <div className="aspect-video w-full flex flex-col items-center justify-center text-center p-4 text-slate-400 dark:text-zinc-600">
             <Camera size={22} className="mb-1.5 opacity-60" />
             <span className="text-[11px] font-mono font-medium">
               Tidak ada chart {label.toLowerCase()}
             </span>
           </div>
         ) : imgError ? (
-          <div className="flex flex-col items-center justify-center text-center p-5 gap-2.5">
+          <div className="aspect-video w-full flex flex-col items-center justify-center text-center p-5 gap-2.5">
             <div className="w-10 h-10 rounded-full bg-slate-200/80 dark:bg-zinc-800 flex items-center justify-center text-slate-500 dark:text-zinc-400">
               <ImageOff size={18} />
             </div>
@@ -129,12 +131,12 @@ function ChartPanel({ label, sublabel, rawUrl, onZoom }: ChartPanelProps) {
               referrerPolicy="no-referrer"
               onError={() => setImgError(true)}
               onClick={() => onZoom(imgSrc, `${label} — ${sublabel}`)}
-              className="w-full h-full object-contain cursor-zoom-in transition-transform duration-200 group-hover:scale-[1.01]"
+              className="w-full h-auto max-h-[60vh] object-contain cursor-zoom-in transition-transform duration-200 group-hover:scale-[1.01] block"
             />
             <button
               type="button"
               onClick={() => onZoom(imgSrc, `${label} — ${sublabel}`)}
-              className="absolute bottom-2.5 right-2.5 p-1.5 rounded-lg bg-slate-900/75 hover:bg-slate-900 text-white opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shadow-md"
+              className="absolute bottom-2.5 right-2.5 p-1.5 rounded-lg bg-slate-900/75 hover:bg-slate-900 text-white opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer shadow-md"
               title="Perbesar gambar"
             >
               <Maximize2 size={13} />
@@ -219,6 +221,11 @@ export default function TradeDetailModal({ trade, user, onClose, onEdit }: Trade
               >
                 {classification.label}
               </span>
+
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono font-medium text-slate-600 dark:text-zinc-300 bg-slate-100 dark:bg-zinc-800/90 border border-slate-200 dark:border-zinc-700 px-2 py-0.5 rounded">
+                <Clock size={11} className="text-red-600 dark:text-red-400 shrink-0" />
+                <span>{formatTradeDateTimeWib(trade)}</span>
+              </span>
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
@@ -254,10 +261,10 @@ export default function TradeDetailModal({ trade, user, onClose, onEdit }: Trade
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-zinc-400 pb-3 border-b border-slate-100 dark:border-zinc-800">
               <div className="flex items-center gap-2">
                 <Clock size={13} className="text-red-600 dark:text-red-500" />
-                <span>{safeFormatDate(trade.created_at, 'dd MMM yyyy')}</span>
+                <span>{formatWibDate(trade.created_at, 'short')}</span>
                 <span>·</span>
                 <span className="font-semibold text-slate-800 dark:text-zinc-200">
-                  {trade.trade_time || safeFormatDate(trade.created_at, 'HH:mm')}
+                  {formatWibTime(trade.created_at, trade.trade_time)} WIB
                   {trade.close_time ? ` → ${trade.close_time}` : ''}
                 </span>
                 <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-[10px] font-semibold text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700">

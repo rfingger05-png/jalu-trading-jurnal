@@ -2,7 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { Trade, User } from '../types';
 import { cn } from '../lib/utils';
 import { subDays, startOfDay, format } from 'date-fns';
-import { formatCurrency, safeParseDate, safeFormatDate, authFetch } from '../utils';
+import { formatCurrency, safeParseDate, safeFormatDate, formatTradeDateTimeWib, formatWibDate, getWibDateKey, authFetch } from '../utils';
 import {
   TrendingDown,
   DollarSign,
@@ -208,10 +208,9 @@ export default function Dashboard({
 
     const points = periodTrades.map(t => {
       running += (t.realized_pl || 0);
-      const d = safeParseDate(t.created_at);
       return {
-        date: safeFormatDate(d, 'dd MMM'),
-        fullDate: safeFormatDate(d, 'dd MMM yyyy, HH:mm'),
+        date: formatWibDate(t.created_at, 'compact'),
+        fullDate: formatTradeDateTimeWib(t),
         balance: running,
         tradePL: t.realized_pl || 0,
         pair: t.pair || 'XAUUSD',
@@ -236,12 +235,12 @@ export default function Dashboard({
 
     for (let i = 29; i >= 0; i--) {
       const d = subDays(now, i);
-      const dateKey = format(d, 'yyyy-MM-dd');
-      const displayDate = format(d, 'dd MMM');
+      const dateKey = getWibDateKey(d);
+      const displayDate = formatWibDate(d, 'compact');
 
       const dayTrades = completedTrades.filter(t => {
         try {
-          return format(safeParseDate(t.created_at), 'yyyy-MM-dd') === dateKey;
+          return getWibDateKey(t.created_at) === dateKey;
         } catch {
           return false;
         }
@@ -831,8 +830,8 @@ export default function Dashboard({
                         onClick={() => setDetailTrade(t)}
                         className="hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors cursor-pointer"
                       >
-                        <td className="px-3.5 py-3 text-slate-500 dark:text-zinc-400">
-                          {safeFormatDate(t.created_at, 'dd MMM, HH:mm')}
+                        <td className="px-3.5 py-3 text-slate-600 dark:text-zinc-300 whitespace-nowrap font-medium">
+                          {formatTradeDateTimeWib(t)}
                         </td>
                         <td className="px-3.5 py-3 font-bold text-slate-900 dark:text-slate-50">
                           {t.pair || 'XAUUSD'}

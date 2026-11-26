@@ -390,6 +390,10 @@ export interface ParsedTradeLine {
   reason?: string;
   tv_before?: string;
   tv_after?: string;
+  created_at?: string;
+  trade_time?: string;
+  session?: string;
+  wib_display?: string;
 }
 
 function parseTradeStatusToken(raw?: string): 'WIN' | 'LOSS' | 'BE' | 'BE+' | 'BE-' | 'Pending' | null {
@@ -434,14 +438,174 @@ function cleanOptionalPipeUrl(raw?: string): string | undefined {
   return undefined;
 }
 
+const BULK_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function getTodayWibYmd(): { year: number; month: number; day: number } {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    });
+    const parts = fmt.formatToParts(new Date());
+    const map: Record<string, string> = {};
+    for (const p of parts) map[p.type] = p.value;
+    return {
+      year: parseInt(map.year, 10),
+      month: parseInt(map.month, 10),
+      day: parseInt(map.day, 10)
+    };
+  } catch {
+    const now = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    return {
+      year: now.getUTCFullYear(),
+      month: now.getUTCMonth() + 1,
+      day: now.getUTCDate()
+    };
+  }
+}
+
+export function parseBulkTimestampToken(raw?: string): {
+  created_at: string;
+  trade_time: string;
+  session: string;
+  wib_display: string;
+} | null {
+  const clean = cleanOptionalPipeText(raw);
+  if (!clean) return null;
+
+  const stripped = clean.replace(/\s*(WIB|WITA|WIT)\s*$/i, '').trim();
+  const pad = (n: number) => String(n).padStart(2, '0');
+
+  // Format 0: Full ISO-8601 with explicit timezone offset or Z (e.g. 2026-11-25T23:48:00+07:00 or ...Z)
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(stripped)) {
+    const isoInstant = new Date(stripped);
+    if (!isNaN(isoInstant.getTime())) {
+      try {
+        const fmt = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'Asia/Jakarta',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23'
+        });
+        const parts = fmt.formatToParts(isoInstant);
+        const map: Record<string, string> = {};
+        for (const p of parts) map[p.type] = p.value;
+        const y = parseInt(map.year, 10);
+        const m = parseInt(map.month, 10);
+        const d = parseInt(map.day, 10);
+        const h = parseInt(map.hour, 10) % 24;
+        const min = parseInt(map.minute, 10);
+        const trade_time = `${pad(h)}:${pad(min)}`;
+        const { sessionName } = getWibTimeAndSession(trade_time);
+        return {
+          created_at: isoInstant.toISOString(),
+          trade_time,
+          session: sessionName,
+          wib_display: `${pad(d)} ${BULK_MONTH_NAMES[m - 1]} ${y} • ${trade_time} WIB`
+        };
+      } catch {}
+    }
+  }
+
+  let year: number;
+  let month: number;
+  let day: number;
+  let hour: number;
+  let minute: number;
+  let second = 0;
+
+  // Format 1: YYYY-MM-DD HH:mm[:ss] or YYYY/MM/DD HH.mm or YYYY-MM-DD, HH:mm or YYYY-MM-DDTHH:mm[:ss]
+  const ymdMatch = stripped.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T]+|,\s*)(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?$/);
+  // Format 2: DD-MM-YYYY HH:mm[:ss] or DD/MM/YYYY HH:mm[:ss]
+  const dmyMatch = !ymdMatch ? stripped.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[ T]+|,\s*)(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?$/) : null;
+  // Format 3: HH:mm[:ss] or HH.mm only (combine with today's WIB date)
+  const hmMatch = !ymdMatch && !dmyMatch ? stripped.match(/^(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?$/) : null;
+
+  if (ymdMatch) {
+    year = parseInt(ymdMatch[1], 10);
+    month = parseInt(ymdMatch[2], 10);
+    day = parseInt(ymdMatch[3], 10);
+    hour = parseInt(ymdMatch[4], 10);
+    minute = parseInt(ymdMatch[5], 10);
+    second = ymdMatch[6] ? parseInt(ymdMatch[6], 10) : 0;
+  } else if (dmyMatch) {
+    day = parseInt(dmyMatch[1], 10);
+    month = parseInt(dmyMatch[2], 10);
+    year = parseInt(dmyMatch[3], 10);
+    hour = parseInt(dmyMatch[4], 10);
+    minute = parseInt(dmyMatch[5], 10);
+    second = dmyMatch[6] ? parseInt(dmyMatch[6], 10) : 0;
+  } else if (hmMatch) {
+    const todayWib = getTodayWibYmd();
+    year = todayWib.year;
+    month = todayWib.month;
+    day = todayWib.day;
+    hour = parseInt(hmMatch[1], 10);
+    minute = parseInt(hmMatch[2], 10);
+    second = hmMatch[3] ? parseInt(hmMatch[3], 10) : 0;
+  } else {
+    return null;
+  }
+
+  if (
+    year < 2000 || year > 2100 ||
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour < 0 || hour > 23 ||
+    minute < 0 || minute > 59 ||
+    second < 0 || second > 59
+  ) {
+    return null;
+  }
+
+  // Validate calendar day (e.g. reject Feb 30)
+  const checkCal = new Date(Date.UTC(year, month - 1, day));
+  if (
+    checkCal.getUTCFullYear() !== year ||
+    checkCal.getUTCMonth() !== month - 1 ||
+    checkCal.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  // Explicitly convert WIB (+07:00) to UTC ISO string
+  const wibIso = `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:${pad(second)}+07:00`;
+  const instant = new Date(wibIso);
+  if (isNaN(instant.getTime())) return null;
+
+  const created_at = instant.toISOString();
+  const trade_time = `${pad(hour)}:${pad(minute)}`;
+  const { sessionName } = getWibTimeAndSession(trade_time);
+  const wib_display = `${pad(day)} ${BULK_MONTH_NAMES[month - 1]} ${year} • ${trade_time} WIB`;
+
+  return {
+    created_at,
+    trade_time,
+    session: sessionName,
+    wib_display
+  };
+}
+
 export function parseBulkTradeLine(line: string): ParsedTradeLine | null {
   const cleanLine = line.trim();
   if (!cleanLine || cleanLine.startsWith('#') || cleanLine.startsWith('//')) return null;
 
-  // 1. Pipe-delimited 8-column format:
-  // PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER
+  // 1. Pipe-delimited 8/9-column format:
+  // PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER | TIMESTAMP
   if (cleanLine.includes('|')) {
     const cols = cleanLine.split('|').map(s => s.trim());
+    if (cols.length > 1 && cleanLine.startsWith('|') && cols[0] === '') {
+      cols.shift();
+    }
+    if (cols.length > 1 && cleanLine.endsWith('|') && cols[cols.length - 1] === '') {
+      cols.pop();
+    }
+
     let offset = 0;
     let pair = 'XAUUSD';
 
@@ -465,6 +629,7 @@ export function parseBulkTradeLine(line: string): ParsedTradeLine | null {
     const col5 = cols[5 + offset];
     const col6 = cols[6 + offset];
     const col7 = cols[7 + offset];
+    const col8 = cols[8 + offset];
 
     const lotNum = parseFloat(lotCol.replace(/lots?/i, '').replace(',', '.').trim());
     const lot = Number.isFinite(lotNum) && lotNum > 0 ? lotNum : 0.01;
@@ -487,15 +652,57 @@ export function parseBulkTradeLine(line: string): ParsedTradeLine | null {
     let reason: string | undefined;
     let tv_before: string | undefined;
     let tv_after: string | undefined;
+    let parsedTs = parseBulkTimestampToken(col8);
 
-    // If col5 is directly a chart URL and col7 is absent, map col5/col6 as tv_before/tv_after
-    if (cols.length <= 7 + offset && cleanOptionalPipeUrl(col5) && (!col6 || cleanOptionalPipeUrl(col6))) {
-      tv_before = cleanOptionalPipeUrl(col5);
-      tv_after = cleanOptionalPipeUrl(col6);
-    } else {
+    // If extra pipe columns exist beyond index 8+offset and col8 didn't hold a timestamp, check trailing column
+    if (!parsedTs && cols.length > 9 + offset) {
+      for (let idx = cols.length - 1; idx > 8 + offset; idx--) {
+        const candidateTs = parseBulkTimestampToken(cols[idx]);
+        if (candidateTs) {
+          parsedTs = candidateTs;
+          break;
+        }
+      }
+    }
+
+    // Backward-compatible mapping for shorter pipe lines + optional trailing timestamp
+    if (col8 !== undefined) {
       reason = cleanOptionalPipeText(col5);
       tv_before = cleanOptionalPipeUrl(col6);
       tv_after = cleanOptionalPipeUrl(col7);
+    } else if (col7 !== undefined) {
+      const col7Url = cleanOptionalPipeUrl(col7);
+      const col7Ts = !col7Url ? parseBulkTimestampToken(col7) : null;
+      reason = cleanOptionalPipeText(col5);
+      tv_before = cleanOptionalPipeUrl(col6);
+      if (col7Ts) {
+        parsedTs = col7Ts;
+      } else {
+        tv_after = col7Url;
+      }
+    } else if (col6 !== undefined) {
+      const col5Url = cleanOptionalPipeUrl(col5);
+      const col6Url = cleanOptionalPipeUrl(col6);
+      const col6Ts = !col6Url ? parseBulkTimestampToken(col6) : null;
+      if (col5Url && (col6Url || col6Ts || !cleanOptionalPipeText(col6))) {
+        tv_before = col5Url;
+        if (col6Ts) parsedTs = col6Ts;
+        else tv_after = col6Url;
+      } else {
+        reason = cleanOptionalPipeText(col5);
+        if (col6Ts) parsedTs = col6Ts;
+        else tv_before = col6Url;
+      }
+    } else if (col5 !== undefined) {
+      const col5Url = cleanOptionalPipeUrl(col5);
+      const col5Ts = !col5Url ? parseBulkTimestampToken(col5) : null;
+      if (col5Url) {
+        tv_before = col5Url;
+      } else if (col5Ts) {
+        parsedTs = col5Ts;
+      } else {
+        reason = cleanOptionalPipeText(col5);
+      }
     }
 
     const notes = reason || 'Bulk Quick Trade';
@@ -512,7 +719,8 @@ export function parseBulkTradeLine(line: string): ParsedTradeLine | null {
       notes,
       reason,
       tv_before,
-      tv_after
+      tv_after,
+      ...(parsedTs ? parsedTs : {})
     };
   }
 
@@ -785,7 +993,7 @@ export function initTelegramBot(db: any) {
     bot.telegram.setMyCommands([
       { command: 'menu', description: '📱 Control Panel JURNALKU (navigasi cepat)' },
       { command: 'jurnal', description: '📝 Wizard catat trade + Before-After chart' },
-      { command: 'bulk', description: '🚀 Input banyak trade (support 8 kolom Before-After)' },
+      { command: 'bulk', description: '🚀 Input banyak trade (Before-After & Jam WIB)' },
       { command: 'quick', description: '⚡ Catat 1 trade cepat + link TradingView' },
       { command: 'buy', description: '🟢 Shortcut BUY: /buy XAUUSD 0.10 +60 WIN' },
       { command: 'sell', description: '🔴 Shortcut SELL: /sell XAUUSD 0.10 +5 BE+' },
@@ -1185,7 +1393,7 @@ export function initTelegramBot(db: any) {
 
     welcome += `📋 <b>Fitur & Perintah Utama:</b>\n` +
                `• <code>/jurnal</code> — 📝 Wizard trade lengkap (Alasan + Before/After)\n` +
-               `• <code>/bulk</code> — 🚀 Catat banyak trade + 8 kolom Before-After\n` +
+               `• <code>/bulk</code> — 🚀 Catat banyak trade + 9 kolom Before-After &amp; Timestamp WIB\n` +
                `• <code>/quick</code>, <code>/buy</code>, <code>/sell</code> — ⚡ Catat cepat (WIN/BE+/BE/BE-/LOSS + link chart)\n` +
                `• <code>/running</code> & <code>/closed</code> — ⏳ Pantau & tutup trade berjalan\n` +
                `• <code>/rekap</code> & <code>/be</code> — 📑 Rekap Smart BE harian\n` +
@@ -2273,20 +2481,23 @@ export function initTelegramBot(db: any) {
         const guideMsg =
           `🚀 <b>JURNAL TRADE BULK CEPAT (/bulk)</b>\n` +
           `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-          `Catat banyak posisi trade sekaligus dalam 1 pesan! Mendukung <b>Alasan Entry</b> dan link chart <b>Before-After (TradingView / Traders Casa)</b>.\n\n` +
-          `📋 <b>Format Lengkap 8 Kolom (Pemisah <code>|</code>):</b>\n` +
-          `<code>PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER</code>\n\n` +
-          `📌 <b>Contoh 1 (8 Kolom Lengkap Before-After):</b>\n` +
+          `Catat banyak posisi trade sekaligus dalam 1 pesan! Mendukung <b>Alasan Entry</b>, link chart <b>Before-After (TradingView / Traders Casa)</b>, dan <b>Jam/Tanggal Entry (WIB)</b>.\n\n` +
+          `📋 <b>Format Lengkap 9 Kolom (Pemisah <code>|</code>):</b>\n` +
+          `<code>PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER | TIMESTAMP</code>\n\n` +
+          `📌 <b>Contoh 1 (9 Kolom Lengkap + Jam/Tanggal Entry):</b>\n` +
           `<code>/bulk\n` +
-          `XAUUSD | BUY | 0.27 | +16.88 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/\n` +
-          `XAUUSD | SELL | 0.15 | -12.50 | LOSS | Sweep high gagal | https://www.tradingview.com/x/aaaa/ | https://www.tradingview.com/x/bbbb/</code>\n\n` +
+          `XAUUSD | SELL | 0.27 | +24.30 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/ | 2026-11-25 21:30\n` +
+          `XAUUSD | BUY | 0.15 | -12.50 | LOSS | Sweep low gagal | https://www.tradingview.com/x/aaaa/ | https://www.tradingview.com/x/bbbb/ | 15:45</code>\n\n` +
           `📌 <b>Contoh 2 (Format Cepat / Shortcut):</b>\n` +
           `<code>/bulk\n` +
           `XAUUSD BUY 0.05 +120 WIN Retest H1\n` +
           `BUY 0.05 +80\n` +
           `SELL 0.10 -40 BE-</code>\n\n` +
-          `💡 <i>Tips:</i> Kolom <code>REASON</code>, <code>TV_BEFORE</code>, dan <code>TV_AFTER</code> bersifat opsional. Link TradingView otomatis ditampilkan sebagai galeri Before-After di Web Dashboard!\n\n` +
-          `👇 <i>Copy template di atas, sesuaikan data trade Anda, lalu kirim ke bot!</i>`;
+          `🕒 <b>Format Kolom ke-9 (<code>TIMESTAMP</code> opsional):</b>\n` +
+          `• <code>YYYY-MM-DD HH:mm</code> (misal <code>2026-11-25 21:30</code>)\n` +
+          `• Atau <code>HH:mm</code> saja (misal <code>21:30</code> — otomatis digabung tanggal WIB hari ini)\n` +
+          `• Jika dikosongkan, otomatis memakai waktu saat ini.\n\n` +
+          `💡 <i>Tips:</i> Kolom <code>REASON</code>, <code>TV_BEFORE</code>, <code>TV_AFTER</code>, dan <code>TIMESTAMP</code> bersifat opsional. Link TradingView otomatis tampil di Galeri Before-After Web!`;
 
         const btns = [
           [Markup.button.callback('⚡ Catat 1 Trade (/quick)', 'cmd_start_journal'), Markup.button.callback('💰 Cek Saldo', 'cmd_saldo')],
@@ -2312,7 +2523,7 @@ export function initTelegramBot(db: any) {
         return ctx.reply(
           `❌ <b>Format Trade Tidak Terbaca</b>\n` +
           `Pastikan setiap baris berisi arah posisi (BUY/SELL), lot, dan nominal P/L.\n\n` +
-          `Contoh:\n<code>/bulk\nXAUUSD | BUY | 0.27 | +16.88 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/</code>`,
+          `Contoh:\n<code>/bulk\nXAUUSD | SELL | 0.27 | +24.30 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/ | 2026-11-25 21:30</code>`,
           { parse_mode: 'HTML' }
         );
       }
@@ -2357,18 +2568,22 @@ export function initTelegramBot(db: any) {
         else batchBEs++;
         batchPips += pips;
 
+        const tradeSession = t.session || sess.sessionName;
+        const tradeTime = t.trade_time || sess.timeStr;
+        const tradeCreatedAt = t.created_at || new Date().toISOString();
+
         const ins = await db.execute({
           sql: `INSERT INTO trades (
             user_id, pair, direction, setup_name, entry_price, sl, tp,
             account_balance, position_size, result, realized_pl, pips,
             anxiety_level, notes, reason, image, image_url, image_before, image_after,
             tv_before, tv_after, has_image, run_mode, session, trade_time, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             user.id, t.pair, t.direction, finalNotes, safeEntry, safeSl, safeTp,
             0, safeLot, t.result, safePnl, pips,
             2, finalNotes, finalReason, primaryImg, primaryUrl, imgBefore, imgAfter,
-            tvBeforeRaw, tvAfterRaw, hasImg, mode, sess.sessionName, sess.timeStr
+            tvBeforeRaw, tvAfterRaw, hasImg, mode, tradeSession, tradeTime, tradeCreatedAt
           ]
         });
 
@@ -2395,6 +2610,10 @@ export function initTelegramBot(db: any) {
       const batchWinRate = parsedTrades.length > 0 ? ((batchWins / parsedTrades.length) * 100).toFixed(1) : '0.0';
       const batchSignPL = batchPL >= 0 ? '+' : '';
 
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const todayWib = getTodayWibYmd();
+      const defaultWibDisplay = `${pad2(todayWib.day)} ${BULK_MONTH_NAMES[todayWib.month - 1]} ${todayWib.year} • ${sess.timeStr} WIB`;
+
       // Build itemized list (show up to 8 items nicely)
       let listText = '';
       const displayTrades = parsedTrades.slice(0, 8);
@@ -2404,18 +2623,24 @@ export function initTelegramBot(db: any) {
         const tradePips = calculatePips(t.pair, t.entry, t.tp, t.pnl, t.lot, t.result === 'WIN', isNano);
         const pipsSign = tradePips >= 0 ? '+' : '';
         const chartFlag = t.tv_before && t.tv_after ? ' 📸 Before/After' : (t.tv_before || t.tv_after ? ' 📸 Chart' : '');
+        const timeFlag = t.wib_display ? ` | 🕒 ${t.wib_display}` : '';
         const reasonLine = t.reason ? `\n   📝 <i>${escapeHtml(t.reason)}</i>` : '';
-        listText += `${idx + 1}. ${dirIcon} <b>${t.pair}</b> ${t.direction} | ${t.lot} Lot | <b>${sign}${sym}${t.pnl.toFixed(2)}</b> (${pipsSign}${tradePips}p) | <i>${t.result}</i>${chartFlag}${reasonLine}\n`;
+        listText += `${idx + 1}. ${dirIcon} <b>${t.pair}</b> ${t.direction} | ${t.lot} Lot | <b>${sign}${sym}${t.pnl.toFixed(2)}</b> (${pipsSign}${tradePips}p) | <i>${t.result}</i>${timeFlag}${chartFlag}${reasonLine}\n`;
       });
       if (parsedTrades.length > 8) {
         listText += `   <i>... dan ${parsedTrades.length - 8} trade lainnya</i>\n`;
       }
 
+      const hasCustomTimestamps = parsedTrades.some(t => Boolean(t.created_at));
+      const headerTimeLabel = hasCustomTimestamps
+        ? `${parsedTrades[0].wib_display || defaultWibDisplay}${parsedTrades.length > 1 ? ' (Sesuai Timestamp)' : ''}`
+        : `${defaultWibDisplay} (${sess.sessionDisplay})`;
+
       let msg =
         `🚀 <b>[${parsedTrades.length} TRADE BULK BERHASIL DICATAT]</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
         `👤 <b>Akun:</b> <code>${user.username}</code> (${mode})\n` +
-        `🕒 <b>Waktu:</b> <b>${sess.timeStr} WIB</b> (${sess.sessionDisplay})\n\n` +
+        `🕒 <b>Waktu Transaksi:</b> <b>${headerTimeLabel}</b>\n\n` +
         `📋 <b>Daftar Eksekusi:</b>\n` +
         `${listText}` +
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
@@ -5060,10 +5285,11 @@ export function initTelegramBot(db: any) {
       `🚀 <b>1. PENCATATAN TRADE & GALERI BEFORE-AFTER</b>\n` +
       `• <code>/jurnal</code> — Wizard interaktif 8 langkah (Entry, SL/TP, Jam WIB, Alasan Entry, Status Running/Closed, &amp; Chart Before-After)\n` +
       `• <code>/bulk</code> — Input banyak trade sekaligus dalam 1 pesan.\n` +
-      `  <b>Format 8 Kolom (<code>|</code>):</b>\n` +
-      `  <code>PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER</code>\n` +
+      `  <b>Format 9 Kolom (<code>|</code>):</b>\n` +
+      `  <code>PAIR | TYPE | LOT | PNL | STATUS | REASON | TV_BEFORE | TV_AFTER | TIMESTAMP</code>\n` +
       `  <i>Contoh (bisa langsung paste tanpa /bulk):</i>\n` +
-      `  <code>XAUUSD | BUY | 0.27 | +16.88 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/</code>\n` +
+      `  <code>XAUUSD | SELL | 0.27 | +24.30 | WIN | PC M5 + SND retest | https://www.tradingview.com/x/xxxx/ | https://www.tradingview.com/x/yyyy/ | 2026-11-25 21:30</code>\n` +
+      `  <i>Kolom ke-9 opsional: <code>YYYY-MM-DD HH:mm</code> atau <code>HH:mm</code> (WIB)</i>\n` +
       `• <code>/quick</code>, <code>/buy</code>, <code>/sell</code> — Catat 1 baris cepat (support 5 outcome, alasan &amp; 2 link chart Before-After):\n` +
       `  ├ <code>/sell XAUUSD 0.83 +60</code> (Otomatis <b>WIN</b>)\n` +
       `  ├ <code>/sell XAUUSD 0.83 +5 BE+</code> (<b>BE+</b> profit tipis)\n` +

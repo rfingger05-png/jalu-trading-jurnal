@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Trade, User } from '../types';
 import { 
   Images, 
@@ -15,11 +15,14 @@ import {
   Eye,
   Layers,
   ArrowUpRight,
-  ArrowDownRight
+  ArrowDownRight,
+  ExternalLink,
+  ImageOff
 } from 'lucide-react';
-import { formatCurrency, formatImageUrl, resizeImage, authFetch, safeParseDate, detectTradingSession, getChartSource } from '../utils';
+import { formatCurrency, formatImageUrl, resizeImage, authFetch, safeParseDate, detectTradingSession, getChartSource, getExternalChartUrl, getWibDateKey, formatWibDate, formatTradeDateTimeWib } from '../utils';
 import { cn } from '../lib/utils';
 import { format } from 'date-fns';
+import { classifyTradeOutcome, getOutcomeBadgeClasses } from '../lib/tradeClassification';
 
 export interface TradeGalleryProps {
   trades: Trade[];
@@ -38,7 +41,7 @@ interface TradeGroup {
 }
 
 // Visual Candlestick generator for trades
-function CandlestickPreview({ trade, isAfter }: { trade: Trade; isAfter?: boolean }) {
+function CandlestickPreview({ trade, isAfter, hideBadge = false }: { trade: Trade; isAfter?: boolean; hideBadge?: boolean }) {
   const isBuy = (trade.direction || '').toLowerCase() === 'buy';
   const isWin = (trade.result || '').toLowerCase() === 'win';
   
@@ -47,15 +50,17 @@ function CandlestickPreview({ trade, isAfter }: { trade: Trade; isAfter?: boolea
       {/* Grid lines */}
       <div className="absolute inset-0 bg-[linear-gradient(to_right,#1e293b_1px,transparent_1px),linear-gradient(to_bottom,#1e293b_1px,transparent_1px)] bg-[size:16px_16px] opacity-40"></div>
       
-      {/* State Badge */}
-      <span className={cn(
-        "absolute top-2 left-2 text-[9px] font-mono font-black uppercase px-1.5 py-0.5 rounded tracking-widest z-10 shadow-xs",
-        isAfter 
-          ? "bg-slate-800 text-white border border-slate-700" 
-          : "bg-red-600/20 text-red-400 border border-red-500/40"
-      )}>
-        {isAfter ? 'AFTER (OUTCOME)' : 'BEFORE (ENTRY)'}
-      </span>
+      {/* State Badge (hidden in Detail View where a dedicated header bar sits above the image) */}
+      {!hideBadge && (
+        <span className={cn(
+          "absolute top-2 left-2 text-[9px] font-mono font-black uppercase px-1.5 py-0.5 rounded tracking-widest z-10 shadow-xs",
+          isAfter 
+            ? "bg-slate-800 text-white border border-slate-700" 
+            : "bg-red-600/20 text-red-400 border border-red-500/40"
+        )}>
+          {isAfter ? 'AFTER (OUTCOME)' : 'BEFORE (ENTRY)'}
+        </span>
+      )}
 
       {/* SVG Candlesticks visualization */}
       <svg className="w-full h-24 overflow-visible" viewBox="0 0 160 80">
@@ -112,12 +117,161 @@ function CandlestickPreview({ trade, isAfter }: { trade: Trade; isAfter?: boolea
   );
 }
 
+function resolveDisplayExternalUrl(rawUrl?: string | null): string | null {
+  const safe = getExternalChartUrl(rawUrl);
+  if (!safe) return null;
+  const s3Match = safe.match(/^https?:\/\/s3\.tradingview\.com\/snapshots\/[a-z0-9]\/([a-zA-Z0-9]+)\.png/i);
+  if (s3Match && s3Match[1]) {
+    return `https://www.tradingview.com/x/${s3Match[1]}/`;
+  }
+  return safe;
+}
+
+interface LightboxChartPaneProps {
+  trade: Trade;
+  isAfter: boolean;
+  badgeLabel: string;
+  rawUrl?: string | null;
+  onZoom: (payload: { src: string; title: string; externalUrl?: string | null; sourceName?: string }) => void;
+}
+
+function LightboxChartPane({ trade, isAfter, badgeLabel, rawUrl, onZoom }: LightboxChartPaneProps) {
+  const imgSrc = rawUrl ? formatImageUrl(rawUrl) : '';
+  const externalUrl = resolveDisplayExternalUrl(rawUrl);
+  const source = getChartSource(rawUrl);
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [imgSrc]);
+
+  const openLabel = source.name ? `Buka di ${source.name}` : 'Buka Link Chart';
+
+  return (
+    <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950 overflow-hidden flex flex-col w-full">
+      {/* Dedicated Header Bar ABOVE the image (no overlapping absolute overlays) */}
+      <div className="px-3 py-2 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-wrap items-center justify-between gap-2">
+        <span
+          className={cn(
+            "text-[10px] font-mono font-black uppercase px-2 py-0.5 rounded border tracking-wider",
+            isAfter
+              ? "bg-slate-100 text-slate-800 border-slate-300 dark:bg-zinc-800 dark:text-zinc-100 dark:border-zinc-700"
+              : "bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-400 dark:border-red-500/40"
+          )}
+        >
+          {badgeLabel}
+        </span>
+
+        <div className="flex items-center gap-1.5 ml-auto">
+          {imgSrc && !imgError && (
+            <button
+              type="button"
+              onClick={() =>
+                onZoom({
+                  src: imgSrc,
+                  title: `${trade.pair || 'XAUUSD'} ${trade.direction} — ${badgeLabel}`,
+                  externalUrl,
+                  sourceName: source.name
+                })
+              }
+              className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-1 rounded border border-slate-200 dark:border-zinc-700 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 transition-colors cursor-pointer"
+              title="Perbesar gambar (Fullscreen)"
+            >
+              <Maximize2 size={11} />
+              <span>Zoom</span>
+            </button>
+          )}
+
+          {externalUrl && (
+            <a
+              href={externalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={cn(
+                "inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2.5 py-1 rounded text-white border transition-colors",
+                source.type === 'traderscasa'
+                  ? "bg-emerald-600 hover:bg-emerald-700 border-emerald-700"
+                  : "bg-red-600 hover:bg-red-700 border-red-700 dark:bg-red-500 dark:hover:bg-red-600 dark:border-red-600"
+              )}
+            >
+              <span>{openLabel}</span>
+              <ExternalLink size={11} />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {/* Chart Area (full width on mobile, no fixed height letterboxing gaps) */}
+      <div className="w-full bg-slate-100 dark:bg-zinc-950 flex items-center justify-center overflow-hidden">
+        {!imgSrc ? (
+          <div className="aspect-video w-full">
+            <CandlestickPreview trade={trade} isAfter={isAfter} hideBadge />
+          </div>
+        ) : imgError ? (
+          <div className="aspect-video w-full flex flex-col items-center justify-center text-center p-5 gap-2.5">
+            <div className="w-10 h-10 rounded-full bg-slate-200/80 dark:bg-zinc-800 flex items-center justify-center text-slate-500 dark:text-zinc-400">
+              <ImageOff size={18} />
+            </div>
+            <p className="text-xs font-mono font-semibold text-slate-700 dark:text-zinc-300">
+              Preview gambar tidak tersedia
+            </p>
+            {externalUrl && (
+              <a
+                href={externalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-mono font-bold transition-colors"
+              >
+                <span>{openLabel}</span>
+                <ExternalLink size={12} />
+              </a>
+            )}
+          </div>
+        ) : (
+          <img
+            src={imgSrc}
+            alt={badgeLabel}
+            referrerPolicy="no-referrer"
+            onError={() => setImgError(true)}
+            onClick={() =>
+              onZoom({
+                src: imgSrc,
+                title: `${trade.pair || 'XAUUSD'} ${trade.direction} — ${badgeLabel}`,
+                externalUrl,
+                sourceName: source.name
+              })
+            }
+            className="w-full h-auto max-h-[68vh] object-contain cursor-zoom-in block"
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTrade }: TradeGalleryProps) {
   const [filterResult, setFilterResult] = useState<'all' | 'win' | 'loss'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedPair, setSelectedPair] = useState<string>('all');
   const [lightboxTrade, setLightboxTrade] = useState<Trade | null>(null);
   const [activeViewMode, setActiveViewMode] = useState<'split' | 'before' | 'after'>('split');
+  const [zoomedChart, setZoomedChart] = useState<{
+    src: string;
+    title: string;
+    externalUrl?: string | null;
+    sourceName?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (zoomedChart) setZoomedChart(null);
+        else if (lightboxTrade) setLightboxTrade(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [zoomedChart, lightboxTrade]);
 
   // Filter trades based on controls
   const filteredTrades = useMemo(() => {
@@ -143,14 +297,13 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
     });
   }, [trades, filterResult, selectedPair, searchQuery]);
 
-  // Group trades by Date
+  // Group trades by Date (WIB)
   const groupedDailyTrades = useMemo(() => {
     const map = new Map<string, TradeGroup>();
 
     filteredTrades.forEach(trade => {
-      const parsed = safeParseDate(trade.created_at);
-      const dateKey = format(parsed, 'yyyy-MM-dd');
-      const title = format(parsed, 'EEEE, dd MMMM yyyy');
+      const dateKey = getWibDateKey(trade.created_at);
+      const title = formatWibDate(trade.created_at, 'full');
 
       if (!map.has(dateKey)) {
         map.set(dateKey, {
@@ -171,7 +324,12 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
       if ((trade.result || '').toLowerCase() === 'loss') group.losses++;
     });
 
-    return Array.from(map.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    return Array.from(map.values())
+      .map(group => ({
+        ...group,
+        trades: [...group.trades].sort((a, b) => safeParseDate(b.created_at).getTime() - safeParseDate(a.created_at).getTime())
+      }))
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
   }, [filteredTrades]);
 
   // Unique Pairs list for dropdown
@@ -476,10 +634,10 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                             </div>
                           </div>
 
-                          {/* Row 2: Setup Name & Session */}
-                          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400 pt-2 border-t border-slate-100 dark:border-zinc-800">
-                            <span>Setup: <strong className="text-slate-900 dark:text-white">{trade.setup_name || 'Standard'}</strong></span>
-                            <span className="text-slate-600 dark:text-zinc-400 font-medium">{trade.session || sessInfo.name}</span>
+                          {/* Row 2: Setup Name & Timestamp WIB */}
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400 pt-2 border-t border-slate-100 dark:border-zinc-800">
+                            <span className="truncate max-w-[55%]">Setup: <strong className="text-slate-900 dark:text-white">{trade.reason || trade.setup_name || 'Standard'}</strong></span>
+                            <span className="text-slate-600 dark:text-zinc-400 font-medium text-[10px]">{formatTradeDateTimeWib(trade)} · {trade.session || sessInfo.name}</span>
                           </div>
 
                           {/* Row 3: Trader Psychology / Execution Notes at Bottom */}
@@ -488,7 +646,7 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
                               Trader Psychology &amp; Execution Note:
                             </span>
                             <p className="italic text-slate-800 dark:text-zinc-200 font-sans">
-                              "{trade.notes || 'Disiplin eksekusi sesuai trading plan tanpa emosi berlebih.'}"
+                              "{trade.reason || trade.notes || 'Disiplin eksekusi sesuai trading plan tanpa emosi berlebih.'}"
                             </p>
                           </div>
 
@@ -507,223 +665,205 @@ export default function TradeGallery({ trades, user, onTradeUpdated, onOpenLogTr
       </div>
 
       {/* Lightbox Detail View (Fullscreen Modal) */}
-      {lightboxTrade && (
-        <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-150"
-          onClick={() => setLightboxTrade(null)}
-        >
-          <div 
-            className="relative w-full max-w-5xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-6 flex flex-col gap-4 font-mono text-xs max-h-[95vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-zinc-800">
-              <div className="flex items-center gap-3">
-                <span className="text-sm font-bold text-slate-900 dark:text-white">
-                  DETAIL VIEW: {lightboxTrade.pair || 'XAUUSD'} {lightboxTrade.direction}
-                </span>
-                <span className={cn(
-                  "text-[10px] font-black uppercase px-2 py-0.5 rounded border",
-                  (lightboxTrade.result || '').toLowerCase() === 'win' 
-                    ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800" 
-                    : "bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-400 dark:border-red-900"
-                )}>
-                  {lightboxTrade.result}
-                </span>
-                <span className="text-slate-900 dark:text-white font-bold">
-                  {(lightboxTrade.realized_pl || 0) > 0 ? '+' : ''}{formatCurrency(lightboxTrade.realized_pl, user?.currency)}
-                </span>
-              </div>
+      {lightboxTrade && (() => {
+        const lbBefore = lightboxTrade.tv_before || lightboxTrade.image_before || lightboxTrade.image || lightboxTrade.image_url;
+        const lbAfter = lightboxTrade.tv_after || lightboxTrade.image_after;
+        const tol = user?.be_tolerance !== undefined && user?.be_tolerance !== null ? Number(user.be_tolerance) : 1.0;
+        const lbClassification = classifyTradeOutcome(lightboxTrade, tol);
+        const lbOutcomeStyle = getOutcomeBadgeClasses(lbClassification.outcome);
 
-              {/* View Mode Toggle: Split / Before / After */}
-              <div className="flex items-center gap-2">
-                <div className="flex items-center bg-slate-100 dark:bg-zinc-950 p-0.5 rounded-lg border border-slate-200 dark:border-zinc-800">
-                  <button
-                    onClick={() => setActiveViewMode('split')}
-                    className={cn("px-2.5 py-1 rounded text-[10px] font-bold cursor-pointer transition-colors", activeViewMode === 'split' ? "bg-red-600 dark:bg-red-500 text-white shadow-xs" : "text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white")}
-                  >
-                    Split B/A
-                  </button>
-                  <button
-                    onClick={() => setActiveViewMode('before')}
-                    className={cn("px-2.5 py-1 rounded text-[10px] font-bold cursor-pointer transition-colors", activeViewMode === 'before' ? "bg-red-600 dark:bg-red-500 text-white shadow-xs" : "text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white")}
-                  >
-                    Before Only
-                  </button>
-                  <button
-                    onClick={() => setActiveViewMode('after')}
-                    className={cn("px-2.5 py-1 rounded text-[10px] font-bold cursor-pointer transition-colors", activeViewMode === 'after' ? "bg-red-600 dark:bg-red-500 text-white shadow-xs" : "text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white")}
-                  >
-                    After Only
-                  </button>
+        return (
+          <div 
+            className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-150"
+            onClick={() => setLightboxTrade(null)}
+          >
+            <div 
+              className="relative w-full max-w-5xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-2xl p-3.5 sm:p-6 flex flex-col gap-4 font-mono text-xs max-h-[95vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-200 dark:border-zinc-800">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 pr-9 sm:pr-0">
+                  <span className="text-sm font-bold text-slate-900 dark:text-white">
+                    DETAIL VIEW: {lightboxTrade.pair || 'XAUUSD'} {lightboxTrade.direction}
+                  </span>
+                  <span className={cn(
+                    "text-[10px] font-black uppercase px-2 py-0.5 rounded border",
+                    lbOutcomeStyle.badge
+                  )}>
+                    {lbClassification.label}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-zinc-300 bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 px-2 py-0.5 rounded">
+                    <Clock size={11} className="text-red-600 dark:text-red-400 shrink-0" />
+                    <span>{formatTradeDateTimeWib(lightboxTrade)}</span>
+                  </span>
+                  <span className={cn(
+                    "font-bold tabular-nums",
+                    lbClassification.netPL < 0
+                      ? "text-red-600 dark:text-red-400"
+                      : lbClassification.netPL > 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-slate-700 dark:text-zinc-200"
+                  )}>
+                    {(lightboxTrade.realized_pl || 0) > 0 ? '+' : ''}{formatCurrency(lightboxTrade.realized_pl, user?.currency)}
+                  </span>
                 </div>
 
+                {/* View Mode Toggle: Split / Before / After + Close */}
+                <div className="flex items-center justify-between sm:justify-end gap-2">
+                  <div className="flex items-center bg-slate-100 dark:bg-zinc-950 p-0.5 rounded-lg border border-slate-200 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => setActiveViewMode('split')}
+                      className={cn("px-2.5 py-1 rounded text-[10px] font-bold cursor-pointer transition-colors", activeViewMode === 'split' ? "bg-red-600 dark:bg-red-500 text-white shadow-xs" : "text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white")}
+                    >
+                      Split B/A
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveViewMode('before')}
+                      className={cn("px-2.5 py-1 rounded text-[10px] font-bold cursor-pointer transition-colors", activeViewMode === 'before' ? "bg-red-600 dark:bg-red-500 text-white shadow-xs" : "text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white")}
+                    >
+                      Before Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveViewMode('after')}
+                      className={cn("px-2.5 py-1 rounded text-[10px] font-bold cursor-pointer transition-colors", activeViewMode === 'after' ? "bg-red-600 dark:bg-red-500 text-white shadow-xs" : "text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white")}
+                    >
+                      After Only
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setLightboxTrade(null)}
+                    className="absolute top-3.5 right-3.5 sm:static w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                    aria-label="Tutup Detail View"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Main Visual Display — Responsive Grid on Mobile, Separate Header Bar Above Each Image */}
+              {activeViewMode === 'split' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 w-full">
+                  <LightboxChartPane
+                    trade={lightboxTrade}
+                    isAfter={false}
+                    badgeLabel="BEFORE (ENTRY)"
+                    rawUrl={lbBefore}
+                    onZoom={setZoomedChart}
+                  />
+                  <LightboxChartPane
+                    trade={lightboxTrade}
+                    isAfter={true}
+                    badgeLabel="AFTER (OUTCOME)"
+                    rawUrl={lbAfter}
+                    onZoom={setZoomedChart}
+                  />
+                </div>
+              )}
+
+              {activeViewMode === 'before' && (
+                <LightboxChartPane
+                  trade={lightboxTrade}
+                  isAfter={false}
+                  badgeLabel="BEFORE (ENTRY)"
+                  rawUrl={lbBefore}
+                  onZoom={setZoomedChart}
+                />
+              )}
+
+              {activeViewMode === 'after' && (
+                <LightboxChartPane
+                  trade={lightboxTrade}
+                  isAfter={true}
+                  badgeLabel="AFTER (OUTCOME)"
+                  rawUrl={lbAfter}
+                  onZoom={setZoomedChart}
+                />
+              )}
+
+              {/* Parameters & Psychology Note */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-slate-50 dark:bg-zinc-950 rounded-xl border border-slate-200 dark:border-zinc-800">
+                <div>
+                  <span className="text-slate-500 dark:text-zinc-400 text-[10px] block">Entry Price:</span>
+                  <span className="text-slate-900 dark:text-white font-bold">{lightboxTrade.entry_price || '-'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-zinc-400 text-[10px] block">Stop Loss:</span>
+                  <span className="text-red-600 dark:text-red-400 font-bold">{lightboxTrade.sl || '-'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-zinc-400 text-[10px] block">Take Profit:</span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-bold">{lightboxTrade.tp || '-'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-zinc-400 text-[10px] block">Lot Size:</span>
+                  <span className="text-slate-900 dark:text-white font-bold">{lightboxTrade.position_size || '0.01'}</span>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800">
+                <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-zinc-400 block mb-1">
+                  Alasan Entry &amp; Catatan Evaluasi Trader:
+                </span>
+                <p className="text-slate-800 dark:text-zinc-200 text-xs leading-relaxed italic">
+                  "{lightboxTrade.reason || lightboxTrade.notes || 'Tidak ada catatan tambahan untuk eksekusi trade ini.'}"
+                </p>
+              </div>
+
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Fullscreen Chart Zoom Modal */}
+      {zoomedChart && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-2.5 sm:p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-150"
+          onClick={() => setZoomedChart(null)}
+        >
+          <div
+            className="relative w-full max-w-6xl max-h-[94vh] bg-white dark:bg-zinc-900 p-2.5 sm:p-3.5 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-2xl flex flex-col gap-2.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-xs font-mono font-bold text-slate-800 dark:text-zinc-100 truncate">
+                {zoomedChart.title}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {zoomedChart.externalUrl && (
+                  <a
+                    href={zoomedChart.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white transition-colors"
+                  >
+                    <span>Buka di {zoomedChart.sourceName || 'Chart'}</span>
+                    <ExternalLink size={11} />
+                  </a>
+                )}
                 <button
-                  onClick={() => setLightboxTrade(null)}
-                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-300 flex items-center justify-center transition-colors cursor-pointer"
+                  type="button"
+                  onClick={() => setZoomedChart(null)}
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 flex items-center justify-center cursor-pointer transition-colors"
+                  aria-label="Tutup zoom chart"
                 >
                   <X size={16} />
                 </button>
               </div>
             </div>
-
-            {/* Main Visual Display */}
-            {(() => {
-              const lbBefore = lightboxTrade.tv_before || lightboxTrade.image_before || lightboxTrade.image || lightboxTrade.image_url;
-              const lbAfter = lightboxTrade.tv_after || lightboxTrade.image_after;
-              const lbBeforeSource = getChartSource(lbBefore);
-              const lbAfterSource = getChartSource(lbAfter);
-              const isTvBefore = Boolean(lbBefore && (lbBeforeSource.type === 'tradingview' || lbBeforeSource.type === 'traderscasa' || lbBefore.startsWith('http')));
-              const isTvAfter = Boolean(lbAfter && (lbAfterSource.type === 'tradingview' || lbAfterSource.type === 'traderscasa' || lbAfter.startsWith('http')));
-
-              return (
-                <div className="w-full h-80 sm:h-110 bg-slate-950 dark:bg-[#0A0A0A] rounded-xl border border-slate-200 dark:border-zinc-800 overflow-hidden relative">
-                  {activeViewMode === 'split' && (
-                    <div className="w-full h-full flex">
-                      {/* Before (Left) */}
-                      <div className="w-1/2 h-full border-r border-slate-800 dark:border-zinc-800 relative bg-black/60 flex items-center justify-center">
-                        <span className="absolute top-2 left-2 text-[9px] font-mono font-black uppercase px-2 py-0.5 rounded bg-red-600/30 text-red-400 border border-red-500/50 z-10">
-                          BEFORE (ENTRY)
-                        </span>
-                        {isTvBefore && (
-                          <a
-                            href={lbBefore || '#'}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className={cn(
-                              "absolute top-2 right-2 text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded text-white border z-10 transition-colors",
-                              lbBeforeSource.type === 'traderscasa'
-                                ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
-                                : "bg-black/80 hover:bg-blue-600 border-slate-700"
-                            )}
-                          >
-                            {lbBeforeSource.name ? `${lbBeforeSource.name} ↗` : 'Link Chart ↗'}
-                          </a>
-                        )}
-                        {lbBefore ? (
-                          <img src={formatImageUrl(lbBefore)} alt="Before Chart" className="w-full h-full object-contain" />
-                        ) : (
-                          <CandlestickPreview trade={lightboxTrade} isAfter={false} />
-                        )}
-                      </div>
-
-                      {/* After (Right) */}
-                      <div className="w-1/2 h-full relative bg-black/60 flex items-center justify-center">
-                        <span className="absolute top-2 left-2 text-[9px] font-mono font-black uppercase px-2 py-0.5 rounded bg-slate-800 text-white border border-slate-700 z-10">
-                          AFTER (OUTCOME)
-                        </span>
-                        {isTvAfter && (
-                          <a
-                            href={lbAfter || '#'}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className={cn(
-                              "absolute top-2 right-2 text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded text-white border z-10 transition-colors",
-                              lbAfterSource.type === 'traderscasa'
-                                ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
-                                : "bg-black/80 hover:bg-blue-600 border-slate-700"
-                            )}
-                          >
-                            {lbAfterSource.name ? `${lbAfterSource.name} ↗` : 'Link Chart ↗'}
-                          </a>
-                        )}
-                        {lbAfter ? (
-                          <img src={formatImageUrl(lbAfter)} alt="After Chart" className="w-full h-full object-contain" />
-                        ) : (
-                          <CandlestickPreview trade={lightboxTrade} isAfter={true} />
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {activeViewMode === 'before' && (
-                    <div className="w-full h-full relative flex items-center justify-center bg-black">
-                      <span className="absolute top-3 left-3 text-[10px] font-mono font-black uppercase px-2 py-0.5 rounded bg-red-600/30 text-red-400 border border-red-500/50 z-10">
-                        BEFORE (ENTRY SETUP)
-                      </span>
-                      {isTvBefore && (
-                        <a
-                          href={lbBefore || '#'}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={cn(
-                            "absolute top-3 right-3 text-[10px] font-mono font-bold uppercase px-2.5 py-1 rounded text-white border z-10 transition-colors",
-                            lbBeforeSource.type === 'traderscasa'
-                              ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
-                              : "bg-black/80 hover:bg-blue-600 border-slate-700"
-                          )}
-                        >
-                          Buka di {lbBeforeSource.name || 'Chart'} ↗
-                        </a>
-                      )}
-                      {lbBefore ? (
-                        <img src={formatImageUrl(lbBefore)} alt="Before Chart" className="w-full h-full object-contain" />
-                      ) : (
-                        <CandlestickPreview trade={lightboxTrade} isAfter={false} />
-                      )}
-                    </div>
-                  )}
-
-                  {activeViewMode === 'after' && (
-                    <div className="w-full h-full relative flex items-center justify-center bg-black">
-                      <span className="absolute top-3 left-3 text-[10px] font-mono font-black uppercase px-2 py-0.5 rounded bg-slate-800 text-white border border-slate-700 z-10">
-                        AFTER (OUTCOME RESULT)
-                      </span>
-                      {isTvAfter && (
-                        <a
-                          href={lbAfter || '#'}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={cn(
-                            "absolute top-3 right-3 text-[10px] font-mono font-bold uppercase px-2.5 py-1 rounded text-white border z-10 transition-colors",
-                            lbAfterSource.type === 'traderscasa'
-                              ? "bg-emerald-950/80 hover:bg-emerald-600 border-emerald-700"
-                              : "bg-black/80 hover:bg-blue-600 border-slate-700"
-                          )}
-                        >
-                          Buka di {lbAfterSource.name || 'Chart'} ↗
-                        </a>
-                      )}
-                      {lbAfter ? (
-                        <img src={formatImageUrl(lbAfter)} alt="After Chart" className="w-full h-full object-contain" />
-                      ) : (
-                        <CandlestickPreview trade={lightboxTrade} isAfter={true} />
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Parameters & Psychology Note */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-slate-50 dark:bg-zinc-950 rounded-xl border border-slate-200 dark:border-zinc-800">
-              <div>
-                <span className="text-slate-500 dark:text-zinc-400 text-[10px] block">Entry Price:</span>
-                <span className="text-slate-900 dark:text-white font-bold">{lightboxTrade.entry_price || '-'}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 dark:text-zinc-400 text-[10px] block">Stop Loss:</span>
-                <span className="text-red-600 dark:text-red-400 font-bold">{lightboxTrade.sl || '-'}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 dark:text-zinc-400 text-[10px] block">Take Profit:</span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-bold">{lightboxTrade.tp || '-'}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 dark:text-zinc-400 text-[10px] block">Lot Size:</span>
-                <span className="text-slate-900 dark:text-white font-bold">{lightboxTrade.position_size || '0.01'}</span>
-              </div>
+            <div className="flex items-center justify-center overflow-auto max-h-[84vh] bg-slate-100 dark:bg-zinc-950 rounded-xl">
+              <img
+                src={zoomedChart.src}
+                alt={zoomedChart.title}
+                referrerPolicy="no-referrer"
+                className="max-w-full max-h-[82vh] w-auto h-auto object-contain rounded-xl"
+              />
             </div>
-
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800">
-              <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-zinc-400 block mb-1">
-                Catatan Psikologi &amp; Evaluasi Trader:
-              </span>
-              <p className="text-slate-800 dark:text-zinc-200 text-xs leading-relaxed italic">
-                "{lightboxTrade.notes || 'Tidak ada catatan tambahan untuk eksekusi trade ini.'}"
-              </p>
-            </div>
-
           </div>
         </div>
       )}

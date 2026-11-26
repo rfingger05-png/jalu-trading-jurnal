@@ -957,10 +957,13 @@ const calculateUserAccountStats = async (user: any) => {
   let todayPL = 0;
 
   trades.forEach((t: any) => {
-    let d = t.created_at || '';
-    if (!d.includes('Z')) d += 'Z';
+    let d = String(t.created_at || '').trim();
+    if (d && !d.includes('Z') && !/[+-]\d{2}:?\d{2}$/.test(d)) {
+      d = d.replace(' ', 'T') + 'Z';
+    }
     try {
       const dt = new Date(d);
+      if (isNaN(dt.getTime())) return;
       const dtWibStr = new Date(dt.toLocaleString("en-US", { timeZone: "Asia/Jakarta" })).toISOString().split('T')[0];
       const dtUtcStr = dt.toISOString().split('T')[0];
       if (dtWibStr === todayWibStr || dtUtcStr === todayUtcStr) {
@@ -1241,7 +1244,7 @@ app.get("/api/v1/trades", apiKeyAuthMiddleware, async (req: any, res) => {
   try {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string, 10) || 20));
     const tradesRes = await db.execute({
-      sql: "SELECT id, pair, direction, position_size, entry_price, sl, tp, result, realized_pl, pips, setup_name, notes, reason, tv_before, tv_after, created_at FROM trades WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+      sql: "SELECT id, pair, direction, position_size, entry_price, sl, tp, result, realized_pl, pips, setup_name, notes, reason, tv_before, tv_after, created_at FROM trades WHERE user_id = ? ORDER BY COALESCE(datetime(created_at), created_at) DESC LIMIT ?",
       args: [req.user.id, limit]
     });
     res.json({
@@ -1614,7 +1617,8 @@ app.post("/api/trades", authMiddleware, async (req: any, res) => {
       run_mode,
       session,
       trade_time,
-      close_time
+      close_time,
+      created_at
     } = req.body;
 
     const userRes = await db.execute({
@@ -1630,11 +1634,12 @@ app.post("/api/trades", authMiddleware, async (req: any, res) => {
     const finalReason = reason || null;
     const finalNotes = notes || finalReason || null;
     const safePips = pips !== undefined && pips !== null && pips !== '' && Number.isFinite(Number(pips)) ? Number(pips) : null;
+    const explicitCreatedAt = created_at && String(created_at).trim() ? String(created_at).trim() : new Date().toISOString();
 
     const resultDb = await db.execute({
       sql: `INSERT INTO trades (
-        user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, reason, result, realized_pl, pips, image, image_before, image_after, tv_before, tv_after, run_mode, session, trade_time, close_time
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        user_id, pair, direction, setup_name, entry_price, sl, tp, account_balance, risk_percentage, position_size, nominal_risk, anxiety_level, checklist, notes, reason, result, realized_pl, pips, image, image_before, image_after, tv_before, tv_after, run_mode, session, trade_time, close_time, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         req.user.id, 
         pair || 'XAUUSD', 
@@ -1662,7 +1667,8 @@ app.post("/api/trades", authMiddleware, async (req: any, res) => {
         modeToUse,
         session || null,
         trade_time || null,
-        close_time || null
+        close_time || null,
+        explicitCreatedAt
       ]
     });
 
@@ -1712,7 +1718,7 @@ app.get("/api/trades", authMiddleware, async (req: any, res) => {
     const currentMode = userRes.rows.length > 0 ? userRes.rows[0].current_mode : 'backtest';
 
     const result = await db.execute({
-      sql: "SELECT * FROM trades WHERE user_id = ? ORDER BY created_at DESC",
+      sql: "SELECT * FROM trades WHERE user_id = ? ORDER BY COALESCE(datetime(created_at), created_at) DESC",
       args: [req.user.id]
     });
     
@@ -1841,8 +1847,14 @@ app.delete("/api/trades/date/:dateStr", authMiddleware, async (req: any, res) =>
     const idsToDelete = allTrades.rows
       .filter(row => {
          try {
-           const d = new Date(row.created_at + (String(row.created_at).includes('Z') ? '' : 'Z'));
-           return d.toISOString().split('T')[0] === dateStr;
+           let raw = String(row.created_at || '').trim();
+           if (raw && !raw.includes('Z') && !/[+-]\d{2}:?\d{2}$/.test(raw)) {
+             raw = raw.replace(' ', 'T') + 'Z';
+           }
+           const d = new Date(raw);
+           if (isNaN(d.getTime())) return String(row.created_at).startsWith(dateStr);
+           const wibDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(d);
+           return wibDate === dateStr || d.toISOString().split('T')[0] === dateStr;
          } catch(e) {
            return String(row.created_at).startsWith(dateStr);
          }
