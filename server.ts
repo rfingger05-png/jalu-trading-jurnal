@@ -8,8 +8,8 @@ import path from "path";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import cookieParser from "cookie-parser";
-import { initTelegramBot, botStatus, ensureTelegramBotReady } from "./src/lib/telegram.js";
-import { getXauusdEconomicNews } from "./src/lib/newsService.js";
+import { initTelegramBot, botStatus, ensureTelegramBotReady, ensureNewsTables, syncNewsSchedulesToDb, runEconomicNewsSchedulerTick } from "./src/lib/telegram.js";
+import { getXauusdEconomicNews, fetchLiveMonitoredUsdNews } from "./src/lib/newsService.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || 'trading_journal_super_secret_key_123';
 
@@ -477,6 +477,8 @@ async function initDb() {
         PRIMARY KEY (user_id, quest_id)
       )
     `);
+
+    await ensureNewsTables(db);
 
     // Add run_mode column if it doesn't exist
 
@@ -1804,7 +1806,7 @@ app.put("/api/trades/:id", authMiddleware, async (req: any, res) => {
   }
 });
 
-// Economic News Endpoint (XAUUSD focused, with passed/upcoming detection within 1 month)
+// Economic News Endpoint (XAUUSD focused, with passed/upcoming detection & DB schedule sync)
 app.get("/api/news", async (req, res) => {
   try {
     const filter = (req.query.filter as string) || 'xauusd';
@@ -1812,7 +1814,10 @@ app.get("/api/news", async (req, res) => {
     const force = req.query.refresh === 'true';
 
     let news = await getXauusdEconomicNews(force);
-    
+    fetchLiveMonitoredUsdNews(force)
+      .then((live) => syncNewsSchedulesToDb(db, live))
+      .catch(() => {});
+
     if (status === 'passed') {
       news = news.filter(n => n.is_passed);
     } else if (status === 'upcoming') {
@@ -1833,6 +1838,18 @@ app.get("/api/news", async (req, res) => {
   } catch (error: any) {
     console.error("Fetch news error:", error);
     res.status(500).json({ error: "Failed to fetch economic news" });
+  }
+});
+
+// Cron / Scheduled Post-Release Check Endpoint (checks +1m, +2m, +3m+ Actual releases & sends grouped Telegram alerts)
+app.all(["/api/cron/news", "/api/news/check-releases"], async (req, res) => {
+  try {
+    await ensureTelegramBotReady();
+    const result = await runEconomicNewsSchedulerTick(db, bot);
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    console.error("News cron check error:", error);
+    res.status(500).json({ error: error?.message || "Failed to execute news release check" });
   }
 });
 

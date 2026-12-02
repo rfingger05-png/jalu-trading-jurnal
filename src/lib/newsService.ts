@@ -1,24 +1,86 @@
-// Economic News Service focusing specifically on XAUUSD (Gold) high/medium impact events
-// and tracking whether events are passed (√) or upcoming within a 1-month window.
+// Economic News Service focusing on monitored USD High-Impact & macro catalyst events
+// for XAUUSD (Gold), with WIB formatting, numeric parsing, comparison status, and grouping.
+
+export type NewsColorStatus = 'GREEN' | 'RED' | 'GRAY' | 'PENDING';
+export type NewsBias = 'BUY' | 'SELL' | 'NEUTRAL' | 'MIXED';
 
 export interface EconomicNewsItem {
   id: string;
+  event_key: string;
+  release_group_key: string;
   title: string;
   country: string;
   date: string;
+  release_at: string;
   impact: 'High' | 'Medium' | 'Low' | 'Holiday' | string;
   forecast?: string;
   previous?: string;
   actual?: string;
   is_passed: boolean;
   time_wib: string;
+  time_hhmm_wib: string;
   date_wib: string;
+  date_key_wib: string;
   is_xauusd: boolean;
+  color_status: NewsColorStatus;
+  status_emoji: string;
+  xauusd_bias: NewsBias;
 }
 
-// Curated 1-month benchmark of major XAUUSD (USD High/Medium) releases for the current period (October 2026)
-// This guarantees that past 1-month events (like NFP, CPI, PPI, FOMC) are always present with '√ Sudah Dilewati'
-// alongside live upcoming events from ForexFactory.
+export interface ParsedEconomicNumber {
+  raw: string;
+  value: number;
+  unit: string;
+  scaledValue: number;
+}
+
+export interface EvaluatedNewsImpact {
+  color_status: NewsColorStatus;
+  status_emoji: string;
+  xauusd_bias: NewsBias;
+  usd_strength: 'STRONG' | 'WEAK' | 'NEUTRAL' | 'PENDING';
+}
+
+export interface GroupBiasSummary {
+  bias: NewsBias;
+  conclusionText: string;
+  redCount: number;
+  greenCount: number;
+  grayCount: number;
+}
+
+export interface GroupedNewsBatch {
+  release_group_key: string;
+  release_at: string;
+  date_key_wib: string;
+  date_wib: string;
+  time_wib: string;
+  time_hhmm_wib: string;
+  events: EconomicNewsItem[];
+  summary: GroupBiasSummary;
+}
+
+export const MONITORED_USD_KEYWORDS: RegExp[] = [
+  /\bNFP\b/i,
+  /non[-\s]?farm/i,
+  /unemployment/i,
+  /average\s+hourly\s+earnings/i,
+  /\bCPI\b/i,
+  /\bPPI\b/i,
+  /core\s+pce/i,
+  /ism\s+manufacturing/i,
+  /ism\s+services/i,
+  /jobless\s+claims/i,
+  /retail\s+sales/i,
+  /\bJOLTS\b/i,
+  /\bFOMC\b/i,
+];
+
+const ID_DAYS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+const ID_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+// Curated fallback dataset only used for historical display on the web calendar
+// when live feeds lack past-month entries. Never used for live Telegram notifications.
 const BENCHMARK_XAUUSD_NEWS: Array<{
   id: string;
   title: string;
@@ -29,210 +91,363 @@ const BENCHMARK_XAUUSD_NEWS: Array<{
   previous?: string;
   actual?: string;
 }> = [
-  // --- PASSED EVENTS (1 Month Window: early/mid October 2026) ---
   {
-    id: "xau-2026-10-02-nfp",
-    title: "Non-Farm Employment Change (NFP)",
-    country: "USD",
-    date: "2026-10-02T08:30:00-04:00",
-    impact: "High",
-    forecast: "145K",
-    previous: "159K",
-    actual: "254K"
+    id: 'xau-2026-10-02-nfp',
+    title: 'Non-Farm Employment Change (NFP)',
+    country: 'USD',
+    date: '2026-10-02T08:30:00-04:00',
+    impact: 'High',
+    forecast: '145K',
+    previous: '159K',
+    actual: '254K',
   },
   {
-    id: "xau-2026-10-02-unemp",
-    title: "Unemployment Rate",
-    country: "USD",
-    date: "2026-10-02T08:30:00-04:00",
-    impact: "High",
-    forecast: "4.2%",
-    previous: "4.2%",
-    actual: "4.1%"
+    id: 'xau-2026-10-02-unemp',
+    title: 'Unemployment Rate',
+    country: 'USD',
+    date: '2026-10-02T08:30:00-04:00',
+    impact: 'High',
+    forecast: '4.2%',
+    previous: '4.2%',
+    actual: '4.1%',
   },
   {
-    id: "xau-2026-10-05-ism-serv",
-    title: "ISM Services PMI",
-    country: "USD",
-    date: "2026-10-05T10:00:00-04:00",
-    impact: "High",
-    forecast: "51.7",
-    previous: "51.5",
-    actual: "54.9"
+    id: 'xau-2026-10-05-ism-serv',
+    title: 'ISM Services PMI',
+    country: 'USD',
+    date: '2026-10-05T10:00:00-04:00',
+    impact: 'High',
+    forecast: '51.7',
+    previous: '51.5',
+    actual: '54.9',
   },
   {
-    id: "xau-2026-10-07-fomc-min",
-    title: "FOMC Meeting Minutes",
-    country: "USD",
-    date: "2026-10-07T14:00:00-04:00",
-    impact: "High",
-    forecast: "",
-    previous: ""
+    id: 'xau-2026-10-07-fomc-min',
+    title: 'FOMC Meeting Minutes',
+    country: 'USD',
+    date: '2026-10-07T14:00:00-04:00',
+    impact: 'High',
+    forecast: '',
+    previous: '',
   },
   {
-    id: "xau-2026-10-09-cpi-core",
-    title: "Core CPI m/m",
-    country: "USD",
-    date: "2026-10-09T08:30:00-04:00",
-    impact: "High",
-    forecast: "0.2%",
-    previous: "0.3%",
-    actual: "0.3%"
+    id: 'xau-2026-10-09-cpi-core',
+    title: 'Core CPI m/m',
+    country: 'USD',
+    date: '2026-10-09T08:30:00-04:00',
+    impact: 'High',
+    forecast: '0.2%',
+    previous: '0.3%',
+    actual: '0.3%',
   },
   {
-    id: "xau-2026-10-09-cpi-yoy",
-    title: "CPI y/y",
-    country: "USD",
-    date: "2026-10-09T08:30:00-04:00",
-    impact: "High",
-    forecast: "2.3%",
-    previous: "2.5%",
-    actual: "2.4%"
+    id: 'xau-2026-10-09-cpi-yoy',
+    title: 'CPI y/y',
+    country: 'USD',
+    date: '2026-10-09T08:30:00-04:00',
+    impact: 'High',
+    forecast: '2.3%',
+    previous: '2.5%',
+    actual: '2.4%',
   },
   {
-    id: "xau-2026-10-10-ppi-core",
-    title: "Core PPI m/m",
-    country: "USD",
-    date: "2026-10-10T08:30:00-04:00",
-    impact: "High",
-    forecast: "0.2%",
-    previous: "0.3%",
-    actual: "0.2%"
+    id: 'xau-2026-10-10-ppi-core',
+    title: 'Core PPI m/m',
+    country: 'USD',
+    date: '2026-10-10T08:30:00-04:00',
+    impact: 'High',
+    forecast: '0.2%',
+    previous: '0.3%',
+    actual: '0.2%',
   },
   {
-    id: "xau-2026-10-12-powell",
-    title: "Fed Chair Powell Speaks",
-    country: "USD",
-    date: "2026-10-12T13:20:00-04:00",
-    impact: "High",
-    forecast: "",
-    previous: ""
+    id: 'xau-2026-10-13-claims',
+    title: 'Unemployment Claims',
+    country: 'USD',
+    date: '2026-10-13T08:30:00-04:00',
+    impact: 'Medium',
+    forecast: '242K',
+    previous: '258K',
+    actual: '241K',
   },
   {
-    id: "xau-2026-10-13-claims",
-    title: "Unemployment Claims",
-    country: "USD",
-    date: "2026-10-13T08:30:00-04:00",
-    impact: "Medium",
-    forecast: "242K",
-    previous: "258K",
-    actual: "241K"
-  },
-  // --- CURRENT / UPCOMING EVENTS (Mid & Late October 2026) ---
-  {
-    id: "xau-2026-10-15-retail-core",
-    title: "Core Retail Sales m/m",
-    country: "USD",
-    date: "2026-10-15T08:30:00-04:00",
-    impact: "High",
-    forecast: "0.6%",
-    previous: "1.4%"
+    id: 'xau-2026-10-15-retail-core',
+    title: 'Core Retail Sales m/m',
+    country: 'USD',
+    date: '2026-10-15T08:30:00-04:00',
+    impact: 'High',
+    forecast: '0.6%',
+    previous: '1.4%',
   },
   {
-    id: "xau-2026-10-15-retail",
-    title: "Retail Sales m/m",
-    country: "USD",
-    date: "2026-10-15T08:30:00-04:00",
-    impact: "High",
-    forecast: "0.3%",
-    previous: "1.2%"
+    id: 'xau-2026-10-15-retail',
+    title: 'Retail Sales m/m',
+    country: 'USD',
+    date: '2026-10-15T08:30:00-04:00',
+    impact: 'High',
+    forecast: '0.3%',
+    previous: '1.2%',
   },
   {
-    id: "xau-2026-10-15-philly",
-    title: "Philly Fed Manufacturing Index",
-    country: "USD",
-    date: "2026-10-15T08:30:00-04:00",
-    impact: "Medium",
-    forecast: "28.2",
-    previous: "37.8"
+    id: 'xau-2026-10-29-core-pce',
+    title: 'Core PCE Price Index m/m',
+    country: 'USD',
+    date: '2026-10-29T08:30:00-04:00',
+    impact: 'High',
+    forecast: '0.2%',
+    previous: '0.1%',
   },
-  {
-    id: "xau-2026-10-15-claims-new",
-    title: "Unemployment Claims",
-    country: "USD",
-    date: "2026-10-15T08:30:00-04:00",
-    impact: "Medium",
-    forecast: "199K",
-    previous: "197K"
-  },
-  {
-    id: "xau-2026-10-15-fed-chair",
-    title: "Fed Chairman Speaks on Monetary Policy",
-    country: "USD",
-    date: "2026-10-15T23:30:00-04:00",
-    impact: "High",
-    forecast: "",
-    previous: ""
-  },
-  {
-    id: "xau-2026-10-22-pmi-flash",
-    title: "Flash Manufacturing PMI",
-    country: "USD",
-    date: "2026-10-22T09:45:00-04:00",
-    impact: "High",
-    forecast: "47.5",
-    previous: "47.3"
-  },
-  {
-    id: "xau-2026-10-22-serv-flash",
-    title: "Flash Services PMI",
-    country: "USD",
-    date: "2026-10-22T09:45:00-04:00",
-    impact: "High",
-    forecast: "55.0",
-    previous: "55.2"
-  },
-  {
-    id: "xau-2026-10-28-gdp-adv",
-    title: "Advance GDP q/q",
-    country: "USD",
-    date: "2026-10-28T08:30:00-04:00",
-    impact: "High",
-    forecast: "3.0%",
-    previous: "3.0%"
-  },
-  {
-    id: "xau-2026-10-29-core-pce",
-    title: "Core PCE Price Index m/m (Fed Inflation Gauge)",
-    country: "USD",
-    date: "2026-10-29T08:30:00-04:00",
-    impact: "High",
-    forecast: "0.2%",
-    previous: "0.1%"
-  },
-  {
-    id: "xau-2026-10-30-employment-cost",
-    title: "Employment Cost Index q/q",
-    country: "USD",
-    date: "2026-10-30T08:30:00-04:00",
-    impact: "Medium",
-    forecast: "0.9%",
-    previous: "0.9%"
-  }
 ];
 
 let cachedCombinedNews: { data: EconomicNewsItem[]; fetchedAt: number } | null = null;
+let cachedLiveNews: { data: EconomicNewsItem[]; fetchedAt: number } | null = null;
 
-// Determine if a news item impacts XAUUSD (Gold)
-export function isXauusdImpact(country: string, title: string, impact: string): boolean {
-  const cUpper = (country || '').toUpperCase();
-  const tUpper = (title || '').toUpperCase();
-  const impUpper = (impact || '').toLowerCase();
-
-  // Non-USD and non-Gold currencies do not directly move XAUUSD
-  if (cUpper !== 'USD' && !tUpper.includes('GOLD') && !tUpper.includes('XAU')) {
+/**
+ * Filter strictly: USD currency AND (High Impact OR contains major monitored macro keywords).
+ */
+export function isMonitoredUsdEvent(country: string, title: string, impact: string): boolean {
+  const cUpper = String(country || '').trim().toUpperCase();
+  if (cUpper !== 'USD') {
     return false;
   }
 
-  // Focus on High and Medium impact events (Low impact / Holidays have negligible effect on Gold)
-  if (impUpper !== 'high' && impUpper !== 'medium') {
-    return false;
+  const impLower = String(impact || '').trim().toLowerCase();
+  if (impLower === 'high') {
+    return true;
   }
 
-  return true;
+  const cleanTitle = String(title || '').trim();
+  return MONITORED_USD_KEYWORDS.some((rx) => rx.test(cleanTitle));
 }
 
-// Format an event to unified EconomicNewsItem with WIB time and pass status
+export function isXauusdImpact(country: string, title: string, impact: string): boolean {
+  return isMonitoredUsdEvent(country, title, impact);
+}
+
+/**
+ * Deterministic WIB (Asia/Jakarta UTC+7) formatting so "Jum, 4 Des 2026 - 20:30 WIB"
+ * renders consistently across any Node/Linux container.
+ */
+export function formatWibDateTimeParts(dateInput: string | Date): {
+  release_at: string;
+  release_group_key: string;
+  date_key_wib: string;
+  date_wib: string;
+  time_hhmm_wib: string;
+  time_wib: string;
+} {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (isNaN(d.getTime())) {
+    return {
+      release_at: String(dateInput || ''),
+      release_group_key: String(dateInput || 'invalid'),
+      date_key_wib: '-',
+      date_wib: '-',
+      time_hhmm_wib: '--:--',
+      time_wib: '-',
+    };
+  }
+
+  const release_at = d.toISOString();
+  const release_group_key = release_at.slice(0, 16) + ':00Z';
+
+  // Shift UTC timestamp by +7 hours and read UTC fields to obtain exact WIB wall clock
+  const wibDate = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+  const year = wibDate.getUTCFullYear();
+  const monthIdx = wibDate.getUTCMonth();
+  const dayNum = wibDate.getUTCDate();
+  const dayOfWeek = wibDate.getUTCDay();
+  const hours = String(wibDate.getUTCHours()).padStart(2, '0');
+  const minutes = String(wibDate.getUTCMinutes()).padStart(2, '0');
+
+  const date_key_wib = `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+  const date_wib = `${ID_DAYS[dayOfWeek]}, ${dayNum} ${ID_MONTHS[monthIdx]} ${year}`;
+  const time_hhmm_wib = `${hours}:${minutes}`;
+  const time_wib = `${time_hhmm_wib} WIB`;
+
+  return {
+    release_at,
+    release_group_key,
+    date_key_wib,
+    date_wib,
+    time_hhmm_wib,
+    time_wib,
+  };
+}
+
+export function buildEventKey(releaseGroupKey: string, title: string): string {
+  const slug = String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${releaseGroupKey}__${slug}`;
+}
+
+/**
+ * Strip unit characters (K, M, B, T, %, +) and parse economic values as float.
+ */
+export function parseEconomicNumber(raw?: string | null): ParsedEconomicNumber | null {
+  if (raw === null || raw === undefined) return null;
+  const cleanedRaw = String(raw).trim();
+  if (!cleanedRaw || cleanedRaw === '-' || cleanedRaw.toLowerCase() === 'n/a') {
+    return null;
+  }
+
+  const normalized = cleanedRaw.replace(/,/g, '').replace(/\+/g, '').replace(/\s+/g, '');
+  const match = normalized.match(/^(-?\d+(?:\.\d+)?)([KMBT%])?$/i);
+  if (!match) {
+    return null;
+  }
+
+  const value = parseFloat(match[1]);
+  if (!Number.isFinite(value)) return null;
+
+  const unit = (match[2] || '').toUpperCase();
+  let multiplier = 1;
+  if (unit === 'K') multiplier = 1e3;
+  else if (unit === 'M') multiplier = 1e6;
+  else if (unit === 'B') multiplier = 1e9;
+  else if (unit === 'T') multiplier = 1e12;
+
+  return {
+    raw: cleanedRaw,
+    value,
+    unit,
+    scaledValue: value * multiplier,
+  };
+}
+
+/**
+ * Reversed logic applies to Unemployment & Jobless Claims events.
+ */
+export function isReversedUnemploymentEvent(title: string): boolean {
+  const lower = String(title || '').toLowerCase();
+  return lower.includes('unemployment') || lower.includes('jobless claims');
+}
+
+/**
+ * Evaluate color status and XAUUSD bias by comparing Actual vs Forecast.
+ */
+export function evaluateNewsEventImpact(
+  title: string,
+  actual?: string | null,
+  forecast?: string | null
+): EvaluatedNewsImpact {
+  const parsedActual = parseEconomicNumber(actual);
+  const parsedForecast = parseEconomicNumber(forecast);
+
+  if (!parsedActual) {
+    return {
+      color_status: 'PENDING',
+      status_emoji: '',
+      xauusd_bias: 'NEUTRAL',
+      usd_strength: 'PENDING',
+    };
+  }
+
+  if (!parsedForecast) {
+    return {
+      color_status: 'GRAY',
+      status_emoji: '⬜',
+      xauusd_bias: 'NEUTRAL',
+      usd_strength: 'NEUTRAL',
+    };
+  }
+
+  const diff = parsedActual.scaledValue - parsedForecast.scaledValue;
+  const eps = 1e-9;
+
+  if (Math.abs(diff) <= eps) {
+    return {
+      color_status: 'GRAY',
+      status_emoji: '⬜',
+      xauusd_bias: 'NEUTRAL',
+      usd_strength: 'NEUTRAL',
+    };
+  }
+
+  const actualHigher = diff > 0;
+  const reversed = isReversedUnemploymentEvent(title);
+
+  // Standard: Actual > Forecast => GREEN (USD Strong / XAUUSD SELL), Actual < Forecast => RED (USD Weak / XAUUSD BUY)
+  // Reversed (Unemployment / Jobless Claims): Actual > Forecast => RED (USD Weak / XAUUSD BUY), Actual < Forecast => GREEN (USD Strong / XAUUSD SELL)
+  const isUsdStrong = reversed ? !actualHigher : actualHigher;
+
+  if (isUsdStrong) {
+    return {
+      color_status: 'GREEN',
+      status_emoji: '🟩',
+      xauusd_bias: 'SELL',
+      usd_strength: 'STRONG',
+    };
+  }
+
+  return {
+    color_status: 'RED',
+    status_emoji: '🟥',
+    xauusd_bias: 'BUY',
+    usd_strength: 'WEAK',
+  };
+}
+
+/**
+ * Calculate overall XAUUSD bias conclusion across a group of events released together.
+ */
+export function calculateGroupOverallBias(
+  events: Array<{ color_status?: NewsColorStatus | string }>
+): GroupBiasSummary {
+  let redCount = 0;
+  let greenCount = 0;
+  let grayCount = 0;
+
+  for (const ev of events) {
+    if (ev.color_status === 'RED') redCount++;
+    else if (ev.color_status === 'GREEN') greenCount++;
+    else if (ev.color_status === 'GRAY') grayCount++;
+  }
+
+  if (redCount > greenCount) {
+    return {
+      bias: 'BUY',
+      conclusionText: 'USD Lemah -> Bias XAUUSD: BUY',
+      redCount,
+      greenCount,
+      grayCount,
+    };
+  }
+
+  if (greenCount > redCount) {
+    return {
+      bias: 'SELL',
+      conclusionText: 'USD Kuat -> Bias XAUUSD: SELL',
+      redCount,
+      greenCount,
+      grayCount,
+    };
+  }
+
+  if (redCount > 0 && greenCount > 0 && redCount === greenCount) {
+    return {
+      bias: 'MIXED',
+      conclusionText: 'MIXED (Waspada Whipsaw / Tunggu Konfirmasi Chart)',
+      redCount,
+      greenCount,
+      grayCount,
+    };
+  }
+
+  return {
+    bias: 'NEUTRAL',
+    conclusionText: 'Netral -> Bias XAUUSD: NETRAL (Tunggu Konfirmasi Chart)',
+    redCount,
+    greenCount,
+    grayCount,
+  };
+}
+
+/**
+ * Format an event into unified EconomicNewsItem with WIB time, deterministic keys, and impact comparison.
+ */
 export function formatNewsItem(raw: {
   id?: string;
   title: string;
@@ -247,91 +462,180 @@ export function formatNewsItem(raw: {
   const now = Date.now();
   const isPassed = !isNaN(evDate.getTime()) ? evDate.getTime() <= now : false;
 
-  let time_wib = '-';
-  let date_wib = '-';
-  if (!isNaN(evDate.getTime())) {
-    date_wib = evDate.toLocaleDateString('id-ID', {
-      weekday: 'short',
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      timeZone: 'Asia/Jakarta'
-    });
-    time_wib = evDate.toLocaleTimeString('id-ID', {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: 'Asia/Jakarta'
-    }).replace('.', ':') + ' WIB';
-  }
-
-  const generatedId = raw.id || `news-${raw.country}-${raw.title.replace(/[^a-zA-Z0-9]/g, '')}-${raw.date.substring(0, 10)}`;
+  const wib = formatWibDateTimeParts(raw.date);
+  const event_key = buildEventKey(wib.release_group_key, raw.title);
+  const evaluated = evaluateNewsEventImpact(raw.title, raw.actual, raw.forecast);
+  const generatedId =
+    raw.id || `news-${String(raw.country || 'USD').toUpperCase()}-${raw.title.replace(/[^a-zA-Z0-9]/g, '')}-${wib.date_key_wib}`;
 
   return {
     id: generatedId,
-    title: raw.title,
-    country: raw.country.toUpperCase(),
+    event_key,
+    release_group_key: wib.release_group_key,
+    title: String(raw.title || '').trim(),
+    country: String(raw.country || '').trim().toUpperCase(),
     date: raw.date,
-    impact: raw.impact,
-    forecast: raw.forecast || '',
-    previous: raw.previous || '',
-    actual: raw.actual || '',
+    release_at: wib.release_at,
+    impact: String(raw.impact || '').trim(),
+    forecast: String(raw.forecast || '').trim(),
+    previous: String(raw.previous || '').trim(),
+    actual: String(raw.actual || '').trim(),
     is_passed: isPassed,
-    time_wib,
-    date_wib,
-    is_xauusd: isXauusdImpact(raw.country, raw.title, raw.impact)
+    time_wib: wib.time_wib,
+    time_hhmm_wib: wib.time_hhmm_wib,
+    date_wib: wib.date_wib,
+    date_key_wib: wib.date_key_wib,
+    is_xauusd: isMonitoredUsdEvent(raw.country, raw.title, raw.impact),
+    color_status: evaluated.color_status,
+    status_emoji: evaluated.status_emoji,
+    xauusd_bias: evaluated.xauusd_bias,
   };
 }
 
-// Fetch all XAUUSD news covering the 1-month window
-export async function getXauusdEconomicNews(forceRefresh = false): Promise<EconomicNewsItem[]> {
+/**
+ * Group an array of events by exact release_group_key, sorted chronologically.
+ */
+export function groupNewsByReleaseTime(events: EconomicNewsItem[]): GroupedNewsBatch[] {
+  const sorted = [...events].sort(
+    (a, b) => new Date(a.release_at || a.date).getTime() - new Date(b.release_at || b.date).getTime()
+  );
+
+  const map = new Map<string, EconomicNewsItem[]>();
+  for (const ev of sorted) {
+    const key = ev.release_group_key;
+    const list = map.get(key) || [];
+    list.push(ev);
+    map.set(key, list);
+  }
+
+  const batches: GroupedNewsBatch[] = [];
+  for (const [release_group_key, groupEvents] of map.entries()) {
+    const first = groupEvents[0];
+    batches.push({
+      release_group_key,
+      release_at: first.release_at,
+      date_key_wib: first.date_key_wib,
+      date_wib: first.date_wib,
+      time_wib: first.time_wib,
+      time_hhmm_wib: first.time_hhmm_wib,
+      events: groupEvents,
+      summary: calculateGroupOverallBias(groupEvents),
+    });
+  }
+
+  return batches;
+}
+
+async function fetchFeedJson(url: string, forceRefresh = false): Promise<any[]> {
+  const headers: Record<string, string> = {
+    'User-Agent': 'Mozilla/5.0 (TelegramTradingJournalBot/2.1)',
+  };
+  if (forceRefresh) {
+    headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
+    headers['Pragma'] = 'no-cache';
+  }
+  const targetUrl = forceRefresh ? `${url}?_=${Date.now()}` : url;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(targetUrl, { headers, signal: controller.signal });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Fetch live monitored USD events directly from ForexFactory feeds (no static benchmark entries).
+ * Always filters with isMonitoredUsdEvent.
+ */
+export async function fetchLiveMonitoredUsdNews(forceRefresh = false): Promise<EconomicNewsItem[]> {
   const now = Date.now();
-  if (!forceRefresh && cachedCombinedNews && (now - cachedCombinedNews.fetchedAt < 5 * 60 * 1000)) {
-    // Re-evaluate is_passed with current time
-    return cachedCombinedNews.data.map(item => {
-      const evTime = new Date(item.date).getTime();
+  if (!forceRefresh && cachedLiveNews && now - cachedLiveNews.fetchedAt < 60 * 1000) {
+    return cachedLiveNews.data.map((item) => {
+      const evTime = new Date(item.release_at || item.date).getTime();
       return {
         ...item,
-        is_passed: !isNaN(evTime) ? evTime <= Date.now() : item.is_passed
+        is_passed: !isNaN(evTime) ? evTime <= Date.now() : item.is_passed,
+      };
+    });
+  }
+
+  const feeds = await Promise.all([
+    fetchFeedJson('https://nfs.faireconomy.media/ff_calendar_thisweek.json', forceRefresh),
+    fetchFeedJson('https://nfs.faireconomy.media/ff_calendar_nextweek.json', forceRefresh),
+  ]);
+
+  const eventMap = new Map<string, EconomicNewsItem>();
+  for (const rawList of feeds) {
+    for (const raw of rawList) {
+      if (!raw || !raw.title || !raw.date) continue;
+      if (!isMonitoredUsdEvent(raw.country, raw.title, raw.impact)) continue;
+      const formatted = formatNewsItem(raw);
+      eventMap.set(formatted.event_key, formatted);
+    }
+  }
+
+  const liveEvents = Array.from(eventMap.values()).sort(
+    (a, b) => new Date(a.release_at || a.date).getTime() - new Date(b.release_at || b.date).getTime()
+  );
+
+  if (liveEvents.length > 0 || !cachedLiveNews) {
+    cachedLiveNews = {
+      data: liveEvents,
+      fetchedAt: now,
+    };
+  }
+
+  return liveEvents.length > 0 ? liveEvents : (cachedLiveNews?.data || []);
+}
+
+/**
+ * Fetch monitored USD / XAUUSD news for dashboard and /news command.
+ * Includes live ForexFactory releases plus fallback historical benchmarks when needed.
+ */
+export async function getXauusdEconomicNews(forceRefresh = false): Promise<EconomicNewsItem[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCombinedNews && now - cachedCombinedNews.fetchedAt < 2 * 60 * 1000) {
+    return cachedCombinedNews.data.map((item) => {
+      const evTime = new Date(item.release_at || item.date).getTime();
+      return {
+        ...item,
+        is_passed: !isNaN(evTime) ? evTime <= Date.now() : item.is_passed,
       };
     });
   }
 
   const newsMap = new Map<string, EconomicNewsItem>();
 
-  // 1. Load benchmark 1-month events (ensures passed events in the month like NFP, CPI are always present)
   for (const b of BENCHMARK_XAUUSD_NEWS) {
-    const formatted = formatNewsItem(b);
-    newsMap.set(formatted.title.toLowerCase() + '-' + formatted.date.substring(0, 10), formatted);
+    if (isMonitoredUsdEvent(b.country, b.title, b.impact)) {
+      const formatted = formatNewsItem(b);
+      newsMap.set(formatted.event_key, formatted);
+    }
   }
 
-  // 2. Fetch live ForexFactory feed
   try {
-    const res = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
-      headers: { 'User-Agent': 'Mozilla/5.0 (TelegramTradingJournalBot/2.0)' }
-    });
-    if (res.ok) {
-      const liveData = await res.json() as any[];
-      if (Array.isArray(liveData)) {
-        for (const item of liveData) {
-          if (isXauusdImpact(item.country, item.title, item.impact)) {
-            const formatted = formatNewsItem(item);
-            newsMap.set(formatted.title.toLowerCase() + '-' + formatted.date.substring(0, 10), formatted);
-          }
-        }
-      }
+    const liveEvents = await fetchLiveMonitoredUsdNews(forceRefresh);
+    for (const item of liveEvents) {
+      newsMap.set(item.event_key, item);
     }
   } catch (err) {
-    console.warn("Could not fetch live ForexFactory calendar, using benchmark dataset:", err);
+    console.warn('Could not fetch live ForexFactory calendar, using cached/benchmark dataset:', err);
   }
 
-  // 3. Sort by date ascending
-  const allEvents = Array.from(newsMap.values()).sort((a, b) => {
-    return new Date(a.date).getTime() - new Date(b.date).getTime();
-  });
+  const allEvents = Array.from(newsMap.values()).sort(
+    (a, b) => new Date(a.release_at || a.date).getTime() - new Date(b.release_at || b.date).getTime()
+  );
 
   cachedCombinedNews = {
     data: allEvents,
-    fetchedAt: now
+    fetchedAt: now,
   };
 
   return allEvents;

@@ -1,7 +1,17 @@
 import { Telegraf, Markup } from 'telegraf';
 import { message } from 'telegraf/filters';
 import bcrypt from 'bcryptjs';
-import { getXauusdEconomicNews, EconomicNewsItem } from './newsService.js';
+import cron from 'node-cron';
+import {
+  getXauusdEconomicNews,
+  fetchLiveMonitoredUsdNews,
+  EconomicNewsItem,
+  evaluateNewsEventImpact,
+  calculateGroupOverallBias,
+  groupNewsByReleaseTime,
+  formatWibDateTimeParts,
+  GroupedNewsBatch
+} from './newsService.js';
 
 export function escapeHtml(text: any): string {
   if (text === null || text === undefined) return '';
@@ -907,6 +917,401 @@ if (typeof cleanupInterval.unref === 'function') {
 }
 
 let botReadyPromise: Promise<void> = Promise.resolve();
+let newsCronTask: any = null;
+let newsTickInFlight = false;
+
+const NUMBER_BADGES = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+
+export async function ensureNewsTables(db: any): Promise<void> {
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS news_schedules (
+      event_key TEXT PRIMARY KEY,
+      release_group_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      country TEXT NOT NULL DEFAULT 'USD',
+      impact TEXT,
+      release_at TEXT NOT NULL,
+      date_key_wib TEXT,
+      date_wib TEXT,
+      time_wib TEXT,
+      forecast TEXT,
+      previous TEXT,
+      actual TEXT,
+      color_status TEXT,
+      status_emoji TEXT,
+      bias TEXT,
+      group_bias TEXT,
+      pre_notified INTEGER DEFAULT 0,
+      post_notified INTEGER DEFAULT 0,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS news_notifications_log (
+      notify_key TEXT PRIMARY KEY,
+      notify_type TEXT NOT NULL,
+      summary TEXT,
+      sent_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+export async function syncNewsSchedulesToDb(db: any, events: EconomicNewsItem[]): Promise<void> {
+  if (!events || events.length === 0) return;
+  await ensureNewsTables(db);
+
+  for (const ev of events) {
+    const evalRes = evaluateNewsEventImpact(ev.title, ev.actual, ev.forecast);
+    await db.execute({
+      sql: `INSERT INTO news_schedules (
+              event_key, release_group_key, title, country, impact,
+              release_at, date_key_wib, date_wib, time_wib,
+              forecast, previous, actual, color_status, status_emoji, bias, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(event_key) DO UPDATE SET
+              release_group_key = excluded.release_group_key,
+              title = excluded.title,
+              country = excluded.country,
+              impact = excluded.impact,
+              release_at = excluded.release_at,
+              date_key_wib = excluded.date_key_wib,
+              date_wib = excluded.date_wib,
+              time_wib = excluded.time_wib,
+              forecast = CASE WHEN NULLIF(TRIM(excluded.forecast), '') IS NOT NULL THEN excluded.forecast ELSE news_schedules.forecast END,
+              previous = CASE WHEN NULLIF(TRIM(excluded.previous), '') IS NOT NULL THEN excluded.previous ELSE news_schedules.previous END,
+              actual = COALESCE(NULLIF(TRIM(excluded.actual), ''), news_schedules.actual),
+              color_status = CASE WHEN NULLIF(TRIM(excluded.actual), '') IS NOT NULL THEN excluded.color_status ELSE news_schedules.color_status END,
+              status_emoji = CASE WHEN NULLIF(TRIM(excluded.actual), '') IS NOT NULL THEN excluded.status_emoji ELSE news_schedules.status_emoji END,
+              bias = CASE WHEN NULLIF(TRIM(excluded.actual), '') IS NOT NULL THEN excluded.bias ELSE news_schedules.bias END,
+              updated_at = CURRENT_TIMESTAMP`,
+      args: [
+        ev.event_key,
+        ev.release_group_key,
+        ev.title,
+        ev.country || 'USD',
+        ev.impact || '',
+        ev.release_at || ev.date,
+        ev.date_key_wib,
+        ev.date_wib,
+        ev.time_wib,
+        ev.forecast || '',
+        ev.previous || '',
+        ev.actual || '',
+        evalRes.color_status,
+        evalRes.status_emoji,
+        evalRes.xauusd_bias,
+      ]
+    });
+  }
+}
+
+export function isDataEventExpectingActual(ev: { title: string; forecast?: string | null }): boolean {
+  if (String(ev.forecast || '').trim() !== '') {
+    return true;
+  }
+  return !/(speaks|speech|testifies|press\s+conference|minutes|statement)/i.test(String(ev.title || ''));
+}
+
+export function areGroupActualsReady(events: Array<{ title: string; forecast?: string | null; actual?: string | null }>): boolean {
+  if (!events || events.length === 0) return false;
+  const expected = events.filter((ev) => isDataEventExpectingActual(ev));
+  if (expected.length > 0) {
+    return expected.every((ev) => String(ev.actual || '').trim() !== '');
+  }
+  return events.some((ev) => String(ev.actual || '').trim() !== '');
+}
+
+export function formatGroupedPostReleaseMessage(batch: GroupedNewsBatch): string {
+  const lines: string[] = [
+    '🚨 [HASIL RILIS NEWS]',
+    `📅 ${batch.date_wib} - ${batch.time_wib}`,
+    ''
+  ];
+
+  batch.events.forEach((ev, idx) => {
+    const badge = NUMBER_BADGES[idx] || `${idx + 1}.`;
+    const evalRes = evaluateNewsEventImpact(ev.title, ev.actual, ev.forecast);
+    const emoji = evalRes.status_emoji || ev.status_emoji || '⬜';
+    const subParts: string[] = [];
+    if (String(ev.forecast || '').trim()) {
+      subParts.push(`Forecast: ${String(ev.forecast).trim()}`);
+    }
+    if (String(ev.previous || '').trim()) {
+      subParts.push(`Prev: ${String(ev.previous).trim()}`);
+    }
+    const subStr = subParts.length > 0 ? ` (${subParts.join(' | ')})` : '';
+    const actualVal = String(ev.actual || '').trim() || '-';
+
+    lines.push(`${badge} ${ev.title}`);
+    lines.push(`Actual: ${actualVal} ${emoji}${subStr}`);
+    lines.push('');
+  });
+
+  lines.push(`📊 Kesimpulan: ${batch.summary.conclusionText}`);
+  return lines.join('\n');
+}
+
+export function formatDailyNewsScheduleMessage(dateWib: string, batches: GroupedNewsBatch[]): string {
+  const lines: string[] = [
+    '📅 [JADWAL NEWS USD HARI INI]',
+    `🗓️ ${dateWib}`,
+    ''
+  ];
+
+  batches.forEach((batch) => {
+    lines.push(`⏰ ${batch.time_wib}`);
+    batch.events.forEach((ev, idx) => {
+      const badge = NUMBER_BADGES[idx] || `${idx + 1}.`;
+      const subParts: string[] = [];
+      if (String(ev.forecast || '').trim()) subParts.push(`Forecast: ${String(ev.forecast).trim()}`);
+      if (String(ev.previous || '').trim()) subParts.push(`Prev: ${String(ev.previous).trim()}`);
+      const subStr = subParts.length > 0 ? ` (${subParts.join(' | ')})` : '';
+      lines.push(`${badge} ${ev.title}${subStr}`);
+    });
+    lines.push('');
+  });
+
+  return lines.join('\n').trim();
+}
+
+export async function getAllSubscribedTelegramChatIds(db: any): Promise<string[]> {
+  const ids = new Set<string>();
+  const collect = async (sql: string, col: string) => {
+    try {
+      const res = await db.execute(sql);
+      for (const row of res.rows as any[]) {
+        const val = String(row[col] || '').trim();
+        if (val) ids.add(val);
+      }
+    } catch {}
+  };
+
+  await collect("SELECT DISTINCT telegram_id FROM telegram_sessions WHERE telegram_id IS NOT NULL AND TRIM(telegram_id) != ''", 'telegram_id');
+  await collect("SELECT DISTINCT telegram_id FROM telegram_accounts WHERE telegram_id IS NOT NULL AND TRIM(telegram_id) != ''", 'telegram_id');
+  await collect("SELECT DISTINCT telegram_id FROM users WHERE telegram_id IS NOT NULL AND TRIM(telegram_id) != ''", 'telegram_id');
+  return Array.from(ids);
+}
+
+function dbRowToNewsItem(row: any): EconomicNewsItem {
+  const title = String(row.title || '');
+  const actual = String(row.actual || '');
+  const forecast = String(row.forecast || '');
+  const evalRes = evaluateNewsEventImpact(title, actual, forecast);
+  const wib = formatWibDateTimeParts(String(row.release_at || ''));
+
+  return {
+    id: String(row.event_key || ''),
+    event_key: String(row.event_key || ''),
+    release_group_key: String(row.release_group_key || wib.release_group_key),
+    title,
+    country: String(row.country || 'USD'),
+    date: String(row.release_at || ''),
+    release_at: String(row.release_at || ''),
+    impact: String(row.impact || ''),
+    forecast,
+    previous: String(row.previous || ''),
+    actual,
+    is_passed: new Date(String(row.release_at || '')).getTime() <= Date.now(),
+    time_wib: String(row.time_wib || wib.time_wib),
+    time_hhmm_wib: wib.time_hhmm_wib,
+    date_wib: String(row.date_wib || wib.date_wib),
+    date_key_wib: String(row.date_key_wib || wib.date_key_wib),
+    is_xauusd: true,
+    color_status: evalRes.color_status,
+    status_emoji: evalRes.status_emoji,
+    xauusd_bias: evalRes.xauusd_bias,
+  };
+}
+
+export async function runEconomicNewsSchedulerTick(
+  db: any,
+  bot: any,
+  options?: {
+    nowMs?: number;
+    fetcher?: (forceRefresh: boolean) => Promise<EconomicNewsItem[]>;
+    sendFn?: (chatId: string, text: string) => Promise<any>;
+    includeDailyDigest?: boolean;
+  }
+): Promise<{
+  syncedCount: number;
+  dailySent: boolean;
+  postReleasedGroups: string[];
+  waitingGroups: string[];
+}> {
+  if (newsTickInFlight && !options?.nowMs) {
+    return { syncedCount: 0, dailySent: false, postReleasedGroups: [], waitingGroups: [] };
+  }
+  newsTickInFlight = true;
+
+  try {
+    await ensureNewsTables(db);
+    const nowMs = options?.nowMs ?? Date.now();
+    const minReleaseIso = new Date(nowMs - 30 * 60 * 1000).toISOString();
+    const maxReleaseIso = new Date(nowMs - 60 * 1000).toISOString();
+
+    // Check if there are pending groups in the post-release window (+1m to +30m)
+    const pendingCheck = await db.execute({
+      sql: `SELECT DISTINCT release_group_key, release_at FROM news_schedules
+            WHERE post_notified = 0
+              AND release_at <= ?
+              AND release_at >= ?`,
+      args: [maxReleaseIso, minReleaseIso]
+    });
+
+    const hasPendingPostRelease = pendingCheck.rows.length > 0;
+    const fetcher = options?.fetcher || fetchLiveMonitoredUsdNews;
+    const liveEvents = await fetcher(hasPendingPostRelease);
+    if (liveEvents && liveEvents.length > 0) {
+      await syncNewsSchedulesToDb(db, liveEvents);
+    }
+
+    const sendText = options?.sendFn || (async (chatId: string, text: string) => {
+      if (!bot) return;
+      await bot.telegram.sendMessage(chatId, text).catch((err: any) => {
+        console.warn(`Failed to send news alert to ${chatId}:`, err?.message || err);
+      });
+    });
+
+    let dailySent = false;
+    const postReleasedGroups: string[] = [];
+    const waitingGroups: string[] = [];
+
+    const chatIds = await getAllSubscribedTelegramChatIds(db);
+
+    // 1. Morning Daily Schedule Recap (once per WIB day starting 06:00 WIB)
+    if (options?.includeDailyDigest !== false && chatIds.length > 0) {
+      const wibNow = formatWibDateTimeParts(new Date(nowMs));
+      const wibHour = parseInt(wibNow.time_hhmm_wib.split(':')[0] || '0', 10);
+      const dailyKey = `daily_${wibNow.date_key_wib}`;
+
+      if (wibHour >= 6) {
+        const logCheck = await db.execute({
+          sql: "SELECT notify_key FROM news_notifications_log WHERE notify_key = ?",
+          args: [dailyKey]
+        });
+
+        if (logCheck.rows.length === 0) {
+          const todayRes = await db.execute({
+            sql: "SELECT * FROM news_schedules WHERE date_key_wib = ? ORDER BY release_at ASC, rowid ASC",
+            args: [wibNow.date_key_wib]
+          });
+          const todayItems = (todayRes.rows as any[])
+            .map(dbRowToNewsItem)
+            .filter((ev) => new Date(ev.release_at).getTime() > nowMs);
+
+          if (todayItems.length > 0) {
+            const claim = await db.execute({
+              sql: "INSERT OR IGNORE INTO news_notifications_log (notify_key, notify_type, summary) VALUES (?, 'daily_schedule', ?)",
+              args: [dailyKey, `${todayItems.length} events`]
+            });
+            if ((claim.rowsAffected ?? 0) > 0) {
+              const batches = groupNewsByReleaseTime(todayItems);
+              const msg = formatDailyNewsScheduleMessage(wibNow.date_wib, batches);
+              for (const chatId of chatIds) {
+                await sendText(chatId, msg);
+              }
+              await db.execute({
+                sql: "UPDATE news_schedules SET pre_notified = 1, updated_at = CURRENT_TIMESTAMP WHERE date_key_wib = ?",
+                args: [wibNow.date_key_wib]
+              });
+              dailySent = true;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Post-Release Check (+1m, +2m, +3m retry until all Actuals in the group are ready)
+    const pendingRes = await db.execute({
+      sql: `SELECT * FROM news_schedules
+            WHERE post_notified = 0
+              AND release_at <= ?
+              AND release_at >= ?
+            ORDER BY release_at ASC, rowid ASC`,
+      args: [maxReleaseIso, minReleaseIso]
+    });
+
+    const rowsByGroup = new Map<string, any[]>();
+    for (const r of pendingRes.rows as any[]) {
+      const gKey = String(r.release_group_key);
+      const list = rowsByGroup.get(gKey) || [];
+      list.push(r);
+      rowsByGroup.set(gKey, list);
+    }
+
+    for (const [groupKey, rows] of rowsByGroup.entries()) {
+      const postKey = `post_${groupKey}`;
+      const sentCheck = await db.execute({
+        sql: "SELECT notify_key FROM news_notifications_log WHERE notify_key = ?",
+        args: [postKey]
+      });
+      if (sentCheck.rows.length > 0) {
+        await db.execute({
+          sql: "UPDATE news_schedules SET post_notified = 1, updated_at = CURRENT_TIMESTAMP WHERE release_group_key = ?",
+          args: [groupKey]
+        });
+        continue;
+      }
+
+      const items = rows.map(dbRowToNewsItem);
+      if (!areGroupActualsReady(items)) {
+        waitingGroups.push(groupKey);
+        continue;
+      }
+
+      const summary = calculateGroupOverallBias(items);
+      const batch: GroupedNewsBatch = {
+        release_group_key: groupKey,
+        release_at: items[0].release_at,
+        date_key_wib: items[0].date_key_wib,
+        date_wib: items[0].date_wib,
+        time_wib: items[0].time_wib,
+        time_hhmm_wib: items[0].time_hhmm_wib,
+        events: items,
+        summary,
+      };
+
+      const claim = await db.execute({
+        sql: "INSERT OR IGNORE INTO news_notifications_log (notify_key, notify_type, summary) VALUES (?, 'post_release', ?)",
+        args: [postKey, summary.conclusionText]
+      });
+
+      if ((claim.rowsAffected ?? 0) === 0) {
+        await db.execute({
+          sql: "UPDATE news_schedules SET post_notified = 1, updated_at = CURRENT_TIMESTAMP WHERE release_group_key = ?",
+          args: [groupKey]
+        });
+        continue;
+      }
+
+      for (const item of items) {
+        await db.execute({
+          sql: `UPDATE news_schedules
+                SET color_status = ?, status_emoji = ?, bias = ?, group_bias = ?, post_notified = 1, updated_at = CURRENT_TIMESTAMP
+                WHERE event_key = ?`,
+          args: [item.color_status, item.status_emoji, item.xauusd_bias, summary.bias, item.event_key]
+        });
+      }
+
+      if (chatIds.length > 0) {
+        const msg = formatGroupedPostReleaseMessage(batch);
+        for (const chatId of chatIds) {
+          await sendText(chatId, msg);
+        }
+      }
+      postReleasedGroups.push(groupKey);
+    }
+
+    return {
+      syncedCount: liveEvents?.length || 0,
+      dailySent,
+      postReleasedGroups,
+      waitingGroups,
+    };
+  } finally {
+    newsTickInFlight = false;
+  }
+}
 
 export function ensureTelegramBotReady(): Promise<void> {
   return botReadyPromise;
@@ -1075,6 +1480,26 @@ export function initTelegramBot(db: any) {
     };
 
     setupBotRunner();
+
+    // Start automated Economic News Scheduler (daily recap + 1m/2m/3m+ post-release check)
+    const isServerless = !!(
+      process.env.VERCEL ||
+      process.env.NOW_REGION ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.VERCEL_ENV
+    );
+    if (!isServerless && !newsCronTask) {
+      newsCronTask = cron.schedule('* * * * *', () => {
+        runEconomicNewsSchedulerTick(db, bot).catch((err: any) => {
+          console.warn('⚠️ Economic news cron tick warning:', err?.message || err);
+        });
+      });
+      setTimeout(() => {
+        runEconomicNewsSchedulerTick(db, bot).catch((err: any) => {
+          console.warn('⚠️ Initial news sync warning:', err?.message || err);
+        });
+      }, 4000);
+    }
   };
 
   botReadyPromise = verifyAndStartBot().catch((err: any) => {
@@ -1084,6 +1509,7 @@ export function initTelegramBot(db: any) {
   // Ensure helper tables exist
   const ensureTables = async () => {
     try {
+      await ensureNewsTables(db);
       await db.execute(`
         CREATE TABLE IF NOT EXISTS telegram_sessions (
           telegram_id TEXT PRIMARY KEY,
@@ -4476,8 +4902,8 @@ export function initTelegramBot(db: any) {
     await handleSetRisk(ctx, val);
   });
 
-  // COMMAND: /news - Forex & Economic News Calendar (XAUUSD Gold Only with 1-Month Passed Checkmark √)
-  const handleNews = async (ctx: any, filterMode: 'xauusd' | 'passed' | 'upcoming' | 'high' = 'xauusd') => {
+  // COMMAND: /news - Kalender Ekonomi USD High Impact & Keyword Utama (Grouped per Jam Rilis WIB)
+  const handleNews = async (ctx: any, filterMode: 'xauusd' | 'passed' | 'upcoming' | 'high' = 'xauusd', forceRefresh = false) => {
     try {
       const text = (ctx.message?.text || '').trim();
       const parts = text.split(/\s+/);
@@ -4490,17 +4916,13 @@ export function initTelegramBot(db: any) {
         else if (arg === 'xau' || arg === 'gold' || arg === 'xauusd') mode = 'xauusd';
       }
 
-      const allXauEvents = await getXauusdEconomicNews(false);
+      const allXauEvents = await getXauusdEconomicNews(forceRefresh);
       if (!allXauEvents || allXauEvents.length === 0) {
         const fallbackMsg =
-          `📰 <b>KALENDER NEWS XAUUSD (GOLD ONLY)</b>\n` +
+          `📰 <b>KALENDER NEWS USD / XAUUSD</b>\n` +
           `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-          `⚠️ <i>Data kalender eksternal sedang dalam pembaruan. Jadwal Sesi Emas Utama (WIB):</i>\n\n` +
-          `⚡ <b>Overlap London - New York:</b> 19:00 - 23:00 WIB (Paling Volatil!)\n` +
-          `🏛️ <b>Sesi London (Eropa):</b> 14:00 - 19:00 WIB\n` +
-          `🗽 <b>Sesi New York (US):</b> 23:00 - 06:00 WIB\n` +
-          `🌏 <b>Sesi Asia (Tokyo):</b> 06:00 - 14:00 WIB\n\n` +
-          `<i>News penggerak utama XAUUSD: NFP, CPI, Core PPI, FOMC / Fed Rate, Core PCE, Retail Sales.</i>`;
+          `⚠️ <i>Data kalender eksternal sedang diperbarui.</i>\n\n` +
+          `<i>Event dipantau: USD High Impact &amp; NFP, Unemployment, Average Hourly Earnings, CPI, PPI, Core PCE, ISM, Jobless Claims, Retail Sales, JOLTS, FOMC.</i>`;
         return sendOrEdit(ctx, fallbackMsg, true);
       }
 
@@ -4512,52 +4934,53 @@ export function initTelegramBot(db: any) {
       } else if (mode === 'high') {
         filtered = allXauEvents.filter(ev => String(ev.impact).toLowerCase() === 'high');
       } else {
-        // Default 'xauusd': show recent passed events (1-month history) and upcoming releases
-        const passedRecent = allXauEvents.filter(ev => ev.is_passed).slice(-3); // last 3 passed
-        const upcomingNear = allXauEvents.filter(ev => !ev.is_passed).slice(0, 6); // next 6 upcoming
+        const passedRecent = allXauEvents.filter(ev => ev.is_passed).slice(-4);
+        const upcomingNear = allXauEvents.filter(ev => !ev.is_passed).slice(0, 8);
         filtered = [...passedRecent, ...upcomingNear];
       }
 
-      const displayEvents = filtered.slice(0, 10);
-      const modeTitle = mode === 'passed' 
-        ? '√ SUDAH DILEWATI (1 BULAN INI)' 
-        : mode === 'upcoming' 
-        ? '⏳ AKAN DATANG (UPCOMING)' 
-        : mode === 'high' 
-        ? '🔴 HIGH IMPACT XAUUSD' 
-        : '🥇 XAUUSD IMPACT ONLY (GOLD)';
+      const batches = groupNewsByReleaseTime(filtered).slice(0, 6);
+      const modeTitle = mode === 'passed'
+        ? '√ SUDAH RILIS'
+        : mode === 'upcoming'
+        ? '⏳ AKAN DATANG'
+        : mode === 'high'
+        ? '🔴 USD HIGH IMPACT'
+        : '🥇 USD MACRO & HIGH IMPACT';
 
-      let msg = `📰 <b>KALENDER NEWS XAUUSD (GOLD ONLY)</b>\n` +
+      let msg = `📰 <b>KALENDER NEWS USD (XAUUSD)</b>\n` +
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `🎯 <b>Filter:</b> ${modeTitle}\n` +
-                `💡 <i>Khusus berita berdampak langsung ke Emas (USD High/Med Impact).</i>\n` +
-                `⏰ Waktu: <b>WIB (Jakarta UTC+7)</b> | Tanda <b>√</b> = Telah dilewati\n\n`;
+                `⏰ <b>Waktu:</b> WIB (Jakarta UTC+7)\n\n`;
 
-      displayEvents.forEach(item => {
-        const flag = getCurrencyFlag(item.country);
-        const badge = getNewsImpactBadge(item.impact);
-        const statusBadge = item.is_passed 
-          ? `✅ <b>√ [SUDAH DILEWATI]</b>` 
-          : `⏳ <b>[AKAN DATANG]</b>`;
+      batches.forEach((batch) => {
+        const hasAnyActual = batch.events.some(ev => String(ev.actual || '').trim() !== '');
+        const isPassed = batch.events.every(ev => ev.is_passed);
+        const batchBadge = isPassed ? '✅' : '⏳';
 
-        msg += `${statusBadge}\n` +
-               `📅 <b>${item.date_wib}</b> - <b>${item.time_wib}</b>\n` +
-               `${flag} <b>${item.country}</b> | ${badge}\n` +
-               `📌 <b>${item.title}</b>\n`;
-        
-        const details = [];
-        if (item.actual) details.push(`Actual: <b>${item.actual}</b>`);
-        if (item.forecast) details.push(`Forecast: ${item.forecast}`);
-        if (item.previous) details.push(`Prev: ${item.previous}`);
-        
-        if (details.length > 0) {
-          msg += `   <i>${details.join(' | ')}</i>\n`;
+        msg += `${batchBadge} 📅 <b>${escapeHtml(batch.date_wib)} - ${escapeHtml(batch.time_wib)}</b>\n`;
+        batch.events.forEach((item, idx) => {
+          const numBadge = NUMBER_BADGES[idx] || `${idx + 1}.`;
+          const evalRes = evaluateNewsEventImpact(item.title, item.actual, item.forecast);
+          const emoji = evalRes.status_emoji ? ` ${evalRes.status_emoji}` : '';
+          const subParts: string[] = [];
+          if (item.forecast) subParts.push(`Forecast: ${escapeHtml(item.forecast)}`);
+          if (item.previous) subParts.push(`Prev: ${escapeHtml(item.previous)}`);
+          const subStr = subParts.length > 0 ? ` (${subParts.join(' | ')})` : '';
+
+          msg += `${numBadge} <b>${escapeHtml(item.title)}</b>\n`;
+          if (item.actual) {
+            msg += `   Actual: <b>${escapeHtml(item.actual)}</b>${emoji}${subStr}\n`;
+          } else if (subStr) {
+            msg += `   <i>${subParts.join(' | ')}</i>\n`;
+          }
+        });
+
+        if (hasAnyActual) {
+          msg += `📊 <b>Kesimpulan:</b> ${escapeHtml(batch.summary.conclusionText)}\n`;
         }
         msg += `\n`;
       });
-
-      msg += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-             `<i>⚠️ Catatan: Waspadai pergerakan ekstrem XAUUSD saat rilis berita bertanda 🔴 [HIGH]!</i>`;
 
       const customButtons = [
         [
@@ -4565,7 +4988,7 @@ export function initTelegramBot(db: any) {
           { text: '🔴 High Impact Saja', callback_data: 'news_high' }
         ],
         [
-          { text: '√ Sudah Dilewati (1 Bln)', callback_data: 'news_passed' },
+          { text: '√ Sudah Rilis', callback_data: 'news_passed' },
           { text: '⏳ Akan Datang', callback_data: 'news_upcoming' }
         ],
         [
@@ -4576,7 +4999,7 @@ export function initTelegramBot(db: any) {
       await sendOrEdit(ctx, msg, true, customButtons);
     } catch (err: any) {
       console.error('handleNews error:', err);
-      await ctx.reply('Terjadi kesalahan memuat berita forex.');
+      await ctx.reply('Terjadi kesalahan memuat berita ekonomi.');
     }
   };
 
@@ -4590,8 +5013,7 @@ export function initTelegramBot(db: any) {
   bot.action('news_usd', (ctx) => handleNews(ctx, 'xauusd'));
   bot.action('news_all', (ctx) => handleNews(ctx, 'xauusd'));
   bot.action('news_refresh', async (ctx) => {
-    await getXauusdEconomicNews(true);
-    await handleNews(ctx, 'xauusd');
+    await handleNews(ctx, 'xauusd', true);
   });
 
   // COMMAND: /deposit & /wd
